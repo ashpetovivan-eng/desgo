@@ -1,0 +1,15 @@
+**
+!Dockerfile
+!backend/
+!backend/*.py
+!backend/requirements.lock.txt
+!frontend/
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/tailwind.config.js
+!frontend/postcss.config.js
+!frontend/index.html
+!frontend/src/
+!frontend/src/**
