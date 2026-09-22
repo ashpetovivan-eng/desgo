@@ -1,0 +1,292 @@
+import asyncio
+import io
+import os
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from pathlib import Path
+from decimal import Decimal
+import pytest
+from PIL import Image
+
+TEST_ROOT = Path(tempfile.mkdtemp(prefix='desgo-tests-'))
+os.environ['DATABASE_URL'] = os.getenv('TEST_DATABASE_URL') or f'sqlite+aiosqlite:///{TEST_ROOT / "test.db"}'
+os.environ['UPLOAD_DIR'] = str(TEST_ROOT / 'uploads')
+os.environ['JWT_SECRET'] = 'test-only-secret-never-use-in-production-123456789'
+from fastapi.testclient import TestClient
+from backend.main import app
+from backend.db import Session
+from backend.models import Order, now
+from backend.security import attempts
+
+@pytest.fixture(scope='module')
+def client():
+    with TestClient(app) as c:
+        yield c
+
+@pytest.fixture(autouse=True)
+def reset_limiter():
+    attempts.clear()
+
+def auth(c, email, register=True):
+    data = {'email': email, 'password': 'password123'}
+    if register:
+        data['username'] = email.split('@')[0]
+    r = c.post('/api/auth/register' if register else '/api/auth/login', json=data)
+    assert r.status_code in (200, 201), r.text
+    data = r.json()
+    return {'Authorization': f'Bearer {data["access_token"]}'}, data
+
+def admin(c):
+    r = c.post('/api/auth/login', json={'email': 'admin@desgo.ru', 'password': 'admin123'})
+    assert r.status_code == 200, r.text
+    return {'Authorization': f'Bearer {r.json()["access_token"]}'}
+
+def ok(c, path, headers, data=None, method='post'):
+    r = getattr(c, method)(f'/api{path}', headers=headers, **({'json': data} if data is not None else {}))
+    assert r.status_code in (200, 201), (path, r.status_code, r.text)
+    return r.json()
+
+def setup_deal(c, suffix, package='base', budget=100):
+    a = admin(c)
+    customer, cu = auth(c, f'customer{suffix}@example.com')
+    designer, du = auth(c, f'designer{suffix}@example.com')
+    ok(c, '/me/designer', designer, {'display_name': 'Designer', 'skills': ['Figma']}, 'put')
+    ok(c, f'/admin/designers/{du["user"]["id"]}', a, {'approved': True})
+    ok(c, '/admin/balance', a, {'user_id': cu['user']['id'], 'amount': 10000, 'description': 'Test topup'})
+    category = c.get('/api/categories').json()[0]['id']
+    payload = {'title': 'Test design order', 'description': 'Create a beautiful design please.', 'category_id': category, 'budget': budget, 'deadline_hours': 24, 'revision_package': package}
+    order = ok(c, '/orders', customer, payload)
+    response = ok(c, f'/orders/{order["id"]}/responses', designer, {'text': 'I can do this'})
+    ok(c, f'/orders/{order["id"]}/assign/{response["id"]}', customer)
+    return a, customer, cu, designer, du, order, payload
+
+def upload(c, headers, image=False):
+    if image:
+        buffer = io.BytesIO()
+        Image.new('RGB', (8, 8), 'blue').save(buffer, 'PNG')
+        file = ('design.png', buffer.getvalue(), 'image/png')
+    else:
+        file = ('design.txt', b'Final design deliverable', 'text/plain')
+    r = c.post('/api/upload', headers=headers, files={'file': file})
+    assert r.status_code == 201, r.text
+    return r.json()[0]['file_url']
+
+def test_full_deal_and_review(client):
+    c = client
+    a, customer, cu, designer, du, order, _ = setup_deal(c, 'full', 'standard', 100)
+    oid = order['id']
+    assert Decimal(str(order['final_price'])) == Decimal('120')
+    assert Decimal(str(ok(c, '/me', customer, method='get')['balance'])) == Decimal('9880')
+    file = upload(c, designer)
+    assert c.get(file).status_code == 401
+    ok(c, f'/orders/{oid}/submit', designer, {'files': [file]})
+    assert c.get(file, params={'token': cu['access_token']}).status_code == 200
+    for _ in range(2):
+        ok(c, f'/orders/{oid}/revision', customer, {'text': 'Please revise colors'})
+        ok(c, f'/orders/{oid}/submit', designer, {'files': [file]})
+    assert c.post(f'/api/orders/{oid}/revision', headers=customer, json={'text': 'Extra revision'}).status_code == 400
+    ok(c, f'/orders/{oid}/accept', customer)
+    assert c.post(f'/api/orders/{oid}/accept', headers=customer).status_code == 400
+    assert Decimal(str(ok(c, '/me', designer, method='get')['balance'])) == Decimal('102')
+    tx = ok(c, '/me/transactions', designer, method='get')
+    assert len([t for t in tx if t['type'] == 'payout']) == 1
+    review = ok(c, f'/orders/{oid}/reviews', customer, {'rating': 5, 'text': 'Excellent work'})
+    profile = ok(c, f'/designers/{du["user"]["id"]}', customer, method='get')
+    assert profile['rating'] == 0
+    ok(c, f'/admin/reviews/{review["id"]}', a, {'approved': True})
+    profile = ok(c, f'/designers/{du["user"]["id"]}', customer, method='get')
+    assert profile['rating'] == 5 and profile['reviews_count'] == 1
+    ok(c, f'/admin/reviews/{review["id"]}', a, {'approved': False})
+    assert ok(c, f'/designers/{du["user"]["id"]}', customer, method='get')['rating'] == 0
+
+def test_refund_and_admin_permissions(client):
+    c = client
+    a, customer, cu, designer, du, order, _ = setup_deal(c, 'refund')
+    appeal = ok(c, f'/orders/{order["id"]}/appeal', customer, {'text': 'Designer did not deliver'})
+    assert c.post(f'/api/orders/{order["id"]}/accept', headers=customer).status_code == 400
+    assert c.get('/api/admin/stats', headers=customer).status_code == 403
+    assert c.post('/api/admin/balance', headers=designer, json={'user_id':du['user']['id'],'amount':100,'description':'Forged'}).status_code == 403
+    ok(c, f'/admin/appeals/{appeal["id"]}/resolve', a, {'outcome': 'refund', 'resolution': 'Refund the customer'})
+    assert Decimal(str(ok(c, '/me', customer, method='get')['balance'])) == Decimal('10000')
+    assert c.post(f'/api/admin/appeals/{appeal["id"]}/resolve', headers=a, json={'outcome':'refund','resolution':'Duplicate refund'}).status_code == 400
+    assert c.post('/api/admin/balance', headers=a, json={'user_id': cu['user']['id'], 'amount':-10001,'description':'Too much'}).status_code == 400
+
+def test_websocket_and_private_access(client):
+    c = client
+    a, customer, cu, designer, du, order, _ = setup_deal(c, 'chat')
+    outsider, ou = auth(c, 'outsider@example.com')
+    oid = order['id']
+    assert c.get(f'/api/orders/{oid}', headers=outsider).status_code == 403
+    assert c.get(f'/api/orders/{oid}/messages', headers=outsider).status_code == 403
+    file = upload(c, designer)
+    with c.websocket_connect(f'/api/ws/orders/{oid}', headers={'origin': 'http://testserver'}) as ws:
+        ws.send_json({'token': du['access_token']})
+        assert ws.receive_json()['type'] == 'ready'
+        ws.send_json({'text': 'Hello customer', 'attachments':[file]})
+        assert ws.receive_json()['message']['text'] == 'Hello customer'
+    history = ok(c, f'/orders/{oid}/messages', customer, method='get')
+    assert len(history) == 1 and history[0]['is_read']
+    assert c.get(file,params={'token':cu['access_token']}).status_code == 200
+    assert c.get(file,params={'token':ou['access_token']}).status_code == 403
+    assert c.post(f'/api/orders/{oid}/submit',headers=designer,json={'files':[upload(c, outsider)]}).status_code == 400
+
+def test_refresh_rotation_and_rate_limit(client):
+    c = client
+    headers, data = auth(c, 'refresh@example.com')
+    new = c.post('/api/auth/refresh', json={'refresh_token': data['refresh_token']})
+    assert new.status_code == 200
+    assert c.post('/api/auth/refresh',json={'refresh_token':data['refresh_token']}).status_code == 401
+    assert c.get('/api/me',headers={'Authorization':f'Bearer {data["refresh_token"]}'}).status_code == 401
+    ok(c,'/auth/logout',headers,{'refresh_token':new.json()['refresh_token']})
+    assert c.post('/api/auth/refresh',json={'refresh_token':new.json()['refresh_token']}).status_code == 401
+    attempts.clear()
+    for _ in range(10):
+        assert c.post('/api/auth/login',json={'email':'nobody@example.com','password':'wrongpass'}).status_code == 401
+    assert c.post('/api/auth/login',json={'email':'nobody@example.com','password':'wrongpass'}).status_code == 429
+
+def test_upload_validation_and_portfolio_limit(client):
+    c=client
+    headers,data=auth(c,'portfolio@example.com')
+    ok(c,'/me/designer',headers,{'display_name':'Portfolio Designer'},'put')
+    assert c.post('/api/upload',headers=headers,files={'file':('evil.svg',b'<script>alert(1)</script>','image/svg+xml')}).status_code == 400
+    assert c.post('/api/upload',headers=headers,files={'file':('fake.png',b'not png','image/png')}).status_code == 400
+    assert c.post('/api/upload',headers=headers,files={'file':('large.txt',b'x'*(50*1024*1024+1),'text/plain')}).status_code == 413
+    url=upload(c,headers,True)
+    ok(c,'/me/portfolio',headers,{'files':[url]*20})
+    assert c.get(url).status_code == 200
+    assert c.post('/api/me/portfolio',headers=headers,json={'files':[url]}).status_code == 400
+    item=ok(c,f'/designers/{data["user"]["id"]}',headers,method='get')['portfolio'][0]
+    ok(c,f'/me/portfolio/{item["id"]}',headers,method='delete')
+    ok(c,'/me/portfolio',headers,{'files':[url]})
+
+def test_budget_validation_and_concurrent_escrow(client):
+    c=client
+    a=admin(c)
+    customer,cu=auth(c,'concurrent@example.com')
+    ok(c,'/admin/balance',a,{'user_id':cu['user']['id'],'amount':100,'description':'Concurrency test'})
+    category=c.get('/api/categories').json()[0]['id']
+    payload={'title':'Concurrent design','description':'Please design a banner','category_id':category,'budget':100,'deadline_hours':12,'revision_package':'base'}
+    assert c.post('/api/orders',headers=customer,json={**payload,'budget':99}).status_code == 422
+    assert c.post('/api/orders',headers=customer,json={**payload,'final_price':1}).status_code == 422
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results=list(pool.map(lambda _: c.post('/api/orders',headers=customer,json=payload).status_code,range(2)))
+    assert sorted(results)==[201,400]
+    assert Decimal(str(ok(c,'/me',customer,method='get')['balance']))==0
+
+def test_premium_window_and_concurrent_accept(client):
+    c=client
+    a,customer,cu,designer,du,order,_=setup_deal(c,'premium','premium')
+    oid=order['id'];file=upload(c,designer)
+    ok(c,f'/orders/{oid}/submit',designer,{'files':[file]})
+    for _ in range(3):
+        ok(c,f'/orders/{oid}/revision',customer,{'text':'Another revision'})
+        ok(c,f'/orders/{oid}/submit',designer,{'files':[file]})
+    async def expire():
+        async with Session() as db:
+            o=await db.get(Order,oid)
+            o.first_submitted_at=now()-timedelta(hours=49)
+            await db.commit()
+    asyncio.run(expire())
+    assert c.post(f'/api/orders/{oid}/revision',headers=customer,json={'text':'Too late'}).status_code == 400
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        codes=list(pool.map(lambda _: c.post(f'/api/orders/{oid}/accept',headers=customer).status_code,range(2)))
+    assert sorted(codes)==[200,400]
+    assert Decimal(str(ok(c,'/me',designer,method='get')['balance']))==Decimal('127.5')
+
+def test_cors_and_no_slash_redirect(client):
+    r=client.options('/api/auth/login',headers={'Origin':'http://localhost:5173','Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'})
+    assert r.status_code==200 and r.headers['access-control-allow-origin']=='http://localhost:5173'
+    assert client.get('/api/health/',follow_redirects=False).status_code==404
+
+def test_designer_registration_and_role_injection(client):
+    payload={'email':'role@example.com','password':'password123','username':'New designer','role':'superadmin'}
+    assert client.post('/api/auth/register',json=payload).status_code==422
+    result=client.post('/api/auth/register',json={**payload,'role':'designer'})
+    assert result.status_code==201
+    data=result.json()
+    assert data['user']['role']=='designer'
+    profile=client.get(f'/api/designers/{data["user"]["id"]}').json()['profile']
+    assert profile['is_verified'] is False and profile['display_name']=='New designer'
+
+def telegram_data(token, uid=987654321, timestamp=None):
+    import hashlib
+    import hmac
+    import json
+    import time
+    from urllib.parse import urlencode
+    fields={'auth_date': str(int(time.time()) if timestamp is None else timestamp),
+            'query_id': 'test-query',
+            'user': json.dumps({'id':uid,'first_name':'Telegram User','last_name':'Test'})}
+    check='\n'.join(f'{k}={v}' for k,v in sorted(fields.items()))
+    secret=hmac.new(b'WebAppData',token.encode(),hashlib.sha256).digest()
+    fields['hash']=hmac.new(secret,check.encode(),hashlib.sha256).hexdigest()
+    return urlencode(fields)
+
+def test_telegram_login_identity_and_bad_signatures(client, monkeypatch):
+    import time
+    token='123456:TEST_TOKEN_NOT_A_REAL_BOT'
+    monkeypatch.setenv('TELEGRAM_BOT_TOKEN',token)
+    signed=telegram_data(token)
+    first=client.post('/api/auth/telegram',json={'init_data':signed})
+    assert first.status_code==200,first.text
+    user=first.json()['user']
+    assert user['username']=='Telegram User' and user['role']=='customer'
+    again=client.post('/api/auth/telegram',json={'init_data':signed})
+    assert again.json()['user']['id']==user['id']
+    forged=client.post('/api/auth/telegram',json={'init_data':signed.replace('987654321','987654322')})
+    assert forged.status_code==401
+    wrong=client.post('/api/auth/telegram',json={'init_data':telegram_data('wrong-token')})
+    assert wrong.status_code==401
+    old=client.post('/api/auth/telegram',json={'init_data':telegram_data(token,timestamp=int(time.time())-3601)})
+    assert old.status_code==401
+    future=client.post('/api/auth/telegram',json={'init_data':telegram_data(token,timestamp=int(time.time())+120)})
+    assert future.status_code==401
+    duplicate=client.post('/api/auth/telegram',json={'init_data':signed+'&auth_date=1'})
+    assert duplicate.status_code==401
+    monkeypatch.delenv('TELEGRAM_BOT_TOKEN')
+    assert client.post('/api/auth/telegram',json={'init_data':signed}).status_code==503
+
+def test_production_spa_and_api_not_found(client):
+    from backend.main import DIST
+    if not (DIST / 'index.html').exists():
+        pytest.skip('Frontend build is checked in its own CI job')
+    assert client.get('/orders/example').status_code==200
+    assert 'text/html' in client.get('/').headers['content-type']
+    assert client.get('/api/no-such-endpoint').status_code==404
+
+def test_cloud_upload_survives_local_cleanup_and_keeps_permissions(client, monkeypatch):
+    import httpx
+    import backend.main as main
+    from backend.storage import SupabaseStorage
+    objects = {}
+    def handler(request):
+        path = request.url.path
+        if request.method == 'POST':
+            objects[path.split('/')[-1]] = request.content
+            return httpx.Response(200, json={'Key': path})
+        if request.method == 'DELETE':
+            import json
+            for name in json.loads(request.content)['prefixes']:
+                objects.pop(name, None)
+            return httpx.Response(200, json=[])
+        if request.method == 'GET':
+            name = path.split('/')[-1]
+            return httpx.Response(200, content=objects[name]) if name in objects else httpx.Response(404)
+        return httpx.Response(400)
+    monkeypatch.setattr(main, 'file_storage', SupabaseStorage('https://test.supabase.co', 'test-key', transport=httpx.MockTransport(handler)))
+    owner, owner_data = auth(client, 'cloudfiles@example.com')
+    outsider, outsider_data = auth(client, 'cloudoutsider@example.com')
+    url = upload(client, owner)
+    name = url.rsplit('/', 1)[1]
+    assert name in objects and not (main.UPLOADS / name).exists()
+    assert client.get(url).status_code == 401
+    assert client.get(url, params={'token': outsider_data['access_token']}).status_code == 403
+    response = client.get(url, params={'token': owner_data['access_token']})
+    assert response.status_code == 200 and response.content == b'Final design deliverable'
+    assert 'attachment' in response.headers['content-disposition']
+    before = set(objects)
+    failed = client.post('/api/upload', headers=owner, files=[
+        ('files', ('first.txt', b'Valid file', 'text/plain')),
+        ('files', ('broken.png', b'Not an image', 'image/png'))])
+    assert failed.status_code == 400 and set(objects) == before
