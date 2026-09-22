@@ -8,6 +8,6 @@ test('regular browser loads without requesting blocked Telegram SDK', async ({pa
   });
   await page.goto('/');
   await expect(page.getByRole('heading', {name: 'DesGo', exact: true})).toBeVisible();
-  await expect(page.getByRole('button', {name: 'Найти дизайнера', exact: false})).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Я заказчик', exact: false})).toBeVisible();
   expect(telegramRequests).toEqual([]);
 });

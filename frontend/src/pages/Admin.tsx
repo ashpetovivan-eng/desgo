@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
+import { Snowflake } from "lucide-react";
 import { api, post, syncUser } from "../api";
-import type { Appeal, DesignerProfile, Review, User } from "../types";
+import type { Appeal, DesignerProfile, Portfolio, Review, User } from "../types";
 import { Alert, Empty, Loading, Modal, PageTitle, Stars, rub } from "../ui";
 interface Stats {
   users: number;
@@ -10,29 +11,34 @@ interface Stats {
   commission: number;
   escrow: number;
 }
+interface AccountApplication {
+  user: User;
+  profile: DesignerProfile | null;
+  portfolio: Portfolio[];
+}
 export function AdminPage() {
+  const [accounts, setAccounts] = useState<AccountApplication[]>([]);
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const [stats, setStats] = useState<Stats | null>(null),
     [users, setUsers] = useState<User[]>([]),
-    [designers, setDesigners] = useState<DesignerProfile[]>([]),
     [reviews, setReviews] = useState<Review[]>([]),
     [appeals, setAppeals] = useState<Appeal[]>([]),
-    [tab, setTab] = useState("designers"),
+    [tab, setTab] = useState("accounts"),
     [error, setError] = useState(""),
     [success, setSuccess] = useState(""),
     [busy, setBusy] = useState(false),
     [selected, setSelected] = useState<Appeal | null>(null);
   const close = useCallback(() => setSelected(null), []);
   const load = useCallback(async () => {
-    const [s, u, d, r, a] = await Promise.all([
+    setAccounts(await api<AccountApplication[]>('/admin/accounts'));
+    const [s, u, r, a] = await Promise.all([
       api<Stats>("/admin/stats"),
       api<User[]>("/admin/users"),
-      api<DesignerProfile[]>("/admin/designers"),
       api<Review[]>("/admin/reviews"),
       api<Appeal[]>("/admin/appeals"),
     ]);
     setStats(s);
     setUsers(u);
-    setDesigners(d);
     setReviews(r);
     setAppeals(a);
   }, []);
@@ -82,17 +88,22 @@ export function AdminPage() {
               ["Заказы", stats.orders],
               ["Оборот", rub(stats.turnover)],
               ["Комиссия · 15%", rub(stats.commission)],
-              ["В escrow", rub(stats.escrow)],
             ].map(([title, value]) => (
               <div className="card" key={title}>
                 <small>{title}</small>
                 <strong>{value}</strong>
               </div>
             ))}
+            {Number(stats.escrow) > 0 && (
+              <div className="card">
+                <small className="flex items-center gap-2"><Snowflake size={16} aria-hidden="true" />Заморожено по всем заказам</small>
+                <strong>{rub(stats.escrow)}</strong>
+              </div>
+            )}
           </div>
           <div className="tabs">
             {[
-              ["designers", `Дизайнеры (${designers.length})`],
+              ["accounts", `Аккаунты (${accounts.length})`],
               ["reviews", "Отзывы"],
               ["appeals", "Апелляции"],
               ["balance", "Балансы"],
@@ -106,49 +117,25 @@ export function AdminPage() {
               </button>
             ))}
           </div>
-          {tab === "designers" &&
-            (designers.length ? (
-              designers.map((d) => (
-                <div className="card stack mb-4" key={d.user_id}>
-                  <h2>{d.display_name}</h2>
-                  <p className="preserve muted">
-                    {d.bio || "Описание не заполнено"}
-                  </p>
-                  <div className="chips">
-                    {d.skills.map((s) => (
-                      <span className="tag" key={s}>
-                        {s}
-                      </span>
-                    ))}
-                  </div>
-                  <Link className="text-button" to={`/designers/${d.user_id}`}>
-                    Проверить портфолио ({d.portfolio_count}) →
-                  </Link>
-                  <div className="flex gap-3">
-                    <button
-                      className="button primary compact"
-                      disabled={busy}
-                      onClick={() =>
-                        action(`designers/${d.user_id}`, { approved: true })
-                      }
-                    >
-                      Одобрить
-                    </button>
-                    <button
-                      className="button secondary compact"
-                      disabled={busy}
-                      onClick={() =>
-                        action(`designers/${d.user_id}`, { approved: false })
-                      }
-                    >
-                      Отклонить
-                    </button>
-                  </div>
-                </div>
-              ))
-            ) : (
-              <Empty title="Все профили проверены" />
-            ))}
+          {tab === 'accounts' && (accounts.length ? accounts.map(({ user: applicant, profile, portfolio }) => (
+            <section className="card stack mb-4" key={applicant.id}>
+              <h2>{applicant.username} · {applicant.role === 'designer' ? 'Дизайнер' : 'Заказчик'}</h2>
+              <img src={applicant.avatar_url} alt="Аватар заявителя" className="rounded-xl" width={80} height={80} />
+              <p>{applicant.first_name} {applicant.last_name}</p>
+              <small>ID: {applicant.id}</small>
+              {profile && <>
+                <h3>{profile.display_name}</h3><p className="preserve">{profile.bio}</p>
+                <p>{profile.skills.join(', ')}</p>
+                <p>{rub(profile.min_budget)} — {rub(profile.max_budget)}</p>
+                <div className="portfolio-grid">{portfolio.map(item => <a key={item.id} href={item.file_url} target="_blank" rel="noreferrer"><img src={item.file_url} alt={item.description || 'Работа в портфолио'} /></a>)}</div>
+              </>}
+              <label>Причина отклонения<textarea maxLength={2000} value={reasons[applicant.id] || ''} onChange={e => setReasons({ ...reasons, [applicant.id]: e.target.value })} /></label>
+              <div className="flex gap-3">
+                <button className="button primary compact" disabled={busy} onClick={() => action(`accounts/${applicant.id}`, { approved: true })}>Одобрить аккаунт</button>
+                <button className="button secondary compact" disabled={busy || (reasons[applicant.id] || '').trim().length < 3} onClick={() => action(`accounts/${applicant.id}`, { approved: false, reason: reasons[applicant.id] })}>Вернуть на доработку</button>
+              </div>
+            </section>
+          )) : <Empty title="Нет аккаунтов на проверке" />)}
           {tab === "reviews" &&
             (reviews.length ? (
               reviews.map((r) => (

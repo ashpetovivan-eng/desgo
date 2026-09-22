@@ -46,12 +46,15 @@ function Shell() {
       .then(useAuth.getState().setUser)
       .catch(() => {});
   }, [location.pathname]);
+  const approved = user.role === 'superadmin' || user.moderation_status === 'approved';
   const nav = [
     { to: "/orders", title: "Лента", icon: Compass },
     { to: "/my-orders", title: "Мои заказы", icon: BriefcaseBusiness },
     { to: "/designers", title: "Дизайнеры", icon: Palette },
     { to: "/profile", title: "Профиль", icon: UserRound },
-  ];
+  ].filter((item) => approved || item.to === '/profile');
+  if (!approved && location.pathname !== '/profile')
+    return <Navigate to="/profile" replace />;
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -72,10 +75,10 @@ function Shell() {
             </NavLink>
           )}
         </nav>
-        <Link className="button primary new-order" to="/orders/new">
+        {approved && <Link className="button primary new-order" to="/orders/new">
           <Plus size={18} />
           Новый заказ
-        </Link>
+        </Link>}
         <div className="sidebar-bottom">
           <Link className="account" to="/profile">
             <Avatar name={user.username} url={user.avatar_url} />

@@ -51,8 +51,8 @@ def setup_deal(c, suffix, package='base', budget=100):
     a = admin(c)
     customer, cu = auth(c, f'customer{suffix}@example.com')
     designer, du = auth(c, f'designer{suffix}@example.com')
-    ok(c, '/me/designer', designer, {'display_name': 'Designer', 'skills': ['Figma']}, 'put')
-    ok(c, f'/admin/designers/{du["user"]["id"]}', a, {'approved': True})
+    approve_account(c, customer, cu['user']['id'], a)
+    approve_account(c, designer, du['user']['id'], a, designer=True)
     ok(c, '/admin/balance', a, {'user_id': cu['user']['id'], 'amount': 10000, 'description': 'Test topup'})
     category = c.get('/api/categories').json()[0]['id']
     payload = {'title': 'Test design order', 'description': 'Create a beautiful design please.', 'category_id': category, 'budget': budget, 'deadline_hours': 24, 'revision_package': package}
@@ -72,12 +72,65 @@ def upload(c, headers, image=False):
     assert r.status_code == 201, r.text
     return r.json()[0]['file_url']
 
+def approve_account(c, headers, uid, administrator, designer=False):
+    avatar = upload(c, headers, image=True)
+    ok(c, '/me', headers, {'username': 'Test Account', 'first_name': 'Test', 'last_name': 'Account', 'avatar_url': avatar}, 'patch')
+    if designer:
+        ok(c, '/me/designer', headers, {'display_name': 'Designer', 'bio': 'Experienced designer', 'skills': ['Figma']}, 'put')
+        ok(c, '/me/portfolio', headers, {'files': [avatar]})
+    ok(c, '/me/moderation', headers)
+    ok(c, f'/admin/accounts/{uid}', administrator, {'approved': True})
+
+@pytest.mark.parametrize('role', ['customer', 'designer'])
+def test_mandatory_account_moderation(client, role):
+    c = client
+    administrator = admin(c)
+    headers, account = auth(c, f'moderation-{role}@example.com')
+    uid = account['user']['id']
+    assert ok(c, '/me', headers, method='get')['moderation_status'] == 'draft'
+    assert c.get('/api/orders', headers=headers).status_code == 403
+    assert c.post('/api/orders', headers=headers, json={}).status_code == 403
+    assert c.post('/api/me/moderation', headers=headers).status_code == 400
+    avatar = upload(c, headers, image=True)
+    profile_data = {'username': 'Applicant', 'first_name': 'Test', 'last_name': 'Applicant', 'avatar_url': avatar}
+    ok(c, '/me', headers, profile_data, 'patch')
+    if role == 'designer':
+        ok(c, '/me/designer', headers, {'display_name': 'Designer'}, 'put')
+        assert c.post('/api/me/moderation', headers=headers).status_code == 400
+        ok(c, '/me/designer', headers, {'display_name': 'Designer', 'bio': 'Complete designer bio', 'skills': ['Figma']}, 'put')
+        assert c.post('/api/me/moderation', headers=headers).status_code == 400
+        ok(c, '/me/portfolio', headers, {'files': [avatar]})
+    ok(c, '/me/moderation', headers)
+    assert ok(c, '/me', headers, method='get')['moderation_status'] == 'pending'
+    assert c.get('/api/orders', headers=headers).status_code == 403
+    assert c.post('/api/me/moderation', headers=headers).status_code == 400
+    assert any(item['user']['id'] == uid for item in ok(c, '/admin/accounts', administrator, method='get'))
+    assert c.post(f'/api/admin/accounts/{uid}', headers=headers, json={'approved': True}).status_code == 403
+    assert c.post(f'/api/admin/accounts/{uid}', headers=administrator, json={'approved': False}).status_code == 422
+    ok(c, f'/admin/accounts/{uid}', administrator, {'approved': False, 'reason': 'Уточните имя'})
+    me = ok(c, '/me', headers, method='get')
+    assert me['moderation_status'] == 'rejected' and me['moderation_reason'] == 'Уточните имя'
+    ok(c, '/me', headers, {**profile_data, 'first_name': 'Corrected'}, 'patch')
+    assert ok(c, '/me', headers, method='get')['moderation_status'] == 'draft'
+    ok(c, '/me/moderation', headers)
+    ok(c, f'/admin/accounts/{uid}', administrator, {'approved': True})
+    assert ok(c, '/me', headers, method='get')['moderation_status'] == 'approved'
+    assert c.get('/api/orders', headers=headers).status_code == 200
+    if role == 'designer':
+        assert any(item['id'] == uid for item in c.get('/api/designers').json())
+    ok(c, '/me', headers, {**profile_data, 'first_name': 'Changed again'}, 'patch')
+    assert c.get('/api/orders', headers=headers).status_code == 403
+    assert not any(item['id'] == uid for item in c.get('/api/designers').json())
+    assert c.post(f'/api/admin/accounts/{uid}', headers=administrator, json={'approved': True}).status_code == 400
+
 def test_full_deal_and_review(client):
     c = client
     a, customer, cu, designer, du, order, _ = setup_deal(c, 'full', 'standard', 100)
     oid = order['id']
     assert Decimal(str(order['final_price'])) == Decimal('120')
     assert Decimal(str(ok(c, '/me', customer, method='get')['balance'])) == Decimal('9880')
+    assert Decimal(str(ok(c, '/me', customer, method='get')['frozen_balance'])) == Decimal('120')
+    assert Decimal(str(ok(c, '/me', designer, method='get')['frozen_balance'])) == 0
     file = upload(c, designer)
     assert c.get(file).status_code == 401
     ok(c, f'/orders/{oid}/submit', designer, {'files': [file]})
@@ -89,6 +142,7 @@ def test_full_deal_and_review(client):
     ok(c, f'/orders/{oid}/accept', customer)
     assert c.post(f'/api/orders/{oid}/accept', headers=customer).status_code == 400
     assert Decimal(str(ok(c, '/me', designer, method='get')['balance'])) == Decimal('102')
+    assert Decimal(str(ok(c, '/me', customer, method='get')['frozen_balance'])) == 0
     tx = ok(c, '/me/transactions', designer, method='get')
     assert len([t for t in tx if t['type'] == 'payout']) == 1
     review = ok(c, f'/orders/{oid}/reviews', customer, {'rating': 5, 'text': 'Excellent work'})
@@ -109,6 +163,7 @@ def test_refund_and_admin_permissions(client):
     assert c.post('/api/admin/balance', headers=designer, json={'user_id':du['user']['id'],'amount':100,'description':'Forged'}).status_code == 403
     ok(c, f'/admin/appeals/{appeal["id"]}/resolve', a, {'outcome': 'refund', 'resolution': 'Refund the customer'})
     assert Decimal(str(ok(c, '/me', customer, method='get')['balance'])) == Decimal('10000')
+    assert Decimal(str(ok(c, '/me', customer, method='get')['frozen_balance'])) == 0
     assert c.post(f'/api/admin/appeals/{appeal["id"]}/resolve', headers=a, json={'outcome':'refund','resolution':'Duplicate refund'}).status_code == 400
     assert c.post('/api/admin/balance', headers=a, json={'user_id': cu['user']['id'], 'amount':-10001,'description':'Too much'}).status_code == 400
 
@@ -164,6 +219,7 @@ def test_budget_validation_and_concurrent_escrow(client):
     c=client
     a=admin(c)
     customer,cu=auth(c,'concurrent@example.com')
+    approve_account(c, customer, cu['user']['id'], a)
     ok(c,'/admin/balance',a,{'user_id':cu['user']['id'],'amount':100,'description':'Concurrency test'})
     category=c.get('/api/categories').json()[0]['id']
     payload={'title':'Concurrent design','description':'Please design a banner','category_id':category,'budget':100,'deadline_hours':12,'revision_package':'base'}

@@ -24,7 +24,7 @@ from .cloud_config import validate_cloud_config
 from .storage import configured_storage
 from .models import *
 from .schemas import *
-from .security import current_user, admin, tokens, decode, hash_password, rate_limit
+from .security import current_user, admin, tokens, decode, hash_password, rate_limit, require_approved
 from .telegram_auth import validate_init_data
 
 UPLOADS = Path(os.getenv('UPLOAD_DIR', str(ROOT / 'uploads')))
@@ -178,8 +178,53 @@ async def logout(data: Refresh, db=Depends(session)):
     return {'ok': True}
 
 @app.get('/api/me')
-async def me(user=Depends(current_user)):
-    return dump(user)
+async def me(user=Depends(current_user), db=Depends(session)):
+    frozen = await db.scalar(select(func.coalesce(func.sum(Order.final_price), 0)).where(
+        Order.customer_id == user.id, Order.status.not_in(['completed', 'refunded'])))
+    review = await db.get(AccountModeration, user.id)
+    return {**dump(user), 'frozen_balance': frozen,
+            'moderation_status': 'approved' if user.role == 'superadmin' else review.status if review else 'draft',
+            'moderation_reason': review.reason if review else ''}
+
+async def reset_moderation(db, user):
+    if user.role == 'superadmin':
+        return
+    review = await db.get(AccountModeration, user.id)
+    if review:
+        review.status = 'draft'
+        review.reason = ''
+    profile = await db.get(DesignerProfile, user.id)
+    if profile:
+        profile.is_verified = False
+        profile.is_moderated = False
+
+async def validate_account(db, user):
+    require(len(user.username.strip()) >= 2 and bool(user.first_name.strip()) and bool(user.last_name.strip()),
+            'Заполните имя в сервисе, имя и фамилию')
+    require(bool(user.avatar_url), 'Загрузите аватар')
+    await owned_upload(db, user.avatar_url, user.id, True)
+    if user.role == 'designer':
+        profile = await db.get(DesignerProfile, user.id)
+        require(profile and len(profile.display_name.strip()) >= 2 and len(profile.bio.strip()) >= 10 and bool(profile.skills),
+                'Заполните имя дизайнера, описание (от 10 символов) и навыки')
+        require(profile.min_budget >= 100 and profile.max_budget >= profile.min_budget, 'Проверьте диапазон цен')
+        require(await db.scalar(select(func.count()).select_from(PortfolioItem).where(PortfolioItem.designer_id == user.id)) > 0,
+                'Добавьте хотя бы одну работу в портфолио')
+
+@app.post('/api/me/moderation')
+async def submit_account(user=Depends(current_user), db=Depends(session)):
+    user = await locked_user(db, user)
+    require(user.role != 'superadmin', 'Администратору модерация не нужна')
+    await validate_account(db, user)
+    review = await db.get(AccountModeration, user.id)
+    if not review:
+        review = AccountModeration(user_id=user.id)
+        db.add(review)
+    require(review.status not in ('pending', 'approved'), 'Заявка уже отправлена или одобрена')
+    review.status, review.reason, review.submitted_at = 'pending', '', now()
+    review.reviewed_at = review.reviewed_by = None
+    await db.commit()
+    return dump(review)
 
 async def owned_upload(db, url, uid, image_only=False):
     item = await db.scalar(select(Upload).where(Upload.file_url == url, Upload.user_id == uid))
@@ -189,8 +234,11 @@ async def owned_upload(db, url, uid, image_only=False):
 
 @app.patch('/api/me')
 async def edit_me(data: ProfileEdit, user=Depends(current_user), db=Depends(session)):
+    user = await locked_user(db, user)
     if data.avatar_url:
         await owned_upload(db, data.avatar_url, user.id, True)
+    if any(getattr(user, key) != value for key, value in data.model_dump().items()):
+        await reset_moderation(db, user)
     for key, value in data.model_dump().items():
         setattr(user, key, value)
     await db.commit()
@@ -204,6 +252,7 @@ async def transactions(user=Depends(current_user), db=Depends(session)):
 async def become_designer(data: DesignerEdit, user=Depends(current_user), db=Depends(session)):
     user = await locked_user(db, user)
     require(user.role != 'superadmin', 'Администратор не может стать исполнителем')
+    await reset_moderation(db, user)
     profile = await db.get(DesignerProfile, user.id)
     if not profile:
         profile = DesignerProfile(user_id=user.id)
@@ -218,7 +267,9 @@ async def become_designer(data: DesignerEdit, user=Depends(current_user), db=Dep
 
 @app.get('/api/designers')
 async def designers(db=Depends(session)):
-    rows = (await db.execute(select(User, DesignerProfile).join(DesignerProfile, User.id == DesignerProfile.user_id).where(DesignerProfile.is_verified == True, User.is_banned == False))).all()
+    rows = (await db.execute(select(User, DesignerProfile).join(DesignerProfile, User.id == DesignerProfile.user_id)
+                            .join(AccountModeration, AccountModeration.user_id == User.id)
+                            .where(DesignerProfile.is_verified == True, User.is_banned == False, AccountModeration.status == 'approved'))).all()
     return [{**public_user(u), 'profile': dump(p)} for u, p in rows]
 
 @app.get('/api/designers/{uid}')
@@ -232,6 +283,7 @@ async def designer(uid: str, db=Depends(session)):
 @app.post('/api/me/portfolio', status_code=201)
 async def add_portfolio(data: FilesInput, user=Depends(current_user), db=Depends(session)):
     user = await locked_user(db, user)
+    await reset_moderation(db, user)
     profile = await get_or_404(db, DesignerProfile, user.id)
     count = await db.scalar(select(func.count()).select_from(PortfolioItem).where(PortfolioItem.designer_id == user.id))
     require(count + len(data.files) <= 20, 'В портфолио может быть не более 20 изображений')
@@ -247,6 +299,7 @@ async def add_portfolio(data: FilesInput, user=Depends(current_user), db=Depends
 @app.delete('/api/me/portfolio/{pid}')
 async def remove_portfolio(pid: str, user=Depends(current_user), db=Depends(session)):
     user = await locked_user(db, user)
+    await reset_moderation(db, user)
     item = await get_or_404(db, PortfolioItem, pid)
     require(item.designer_id == user.id, 'Нет доступа', 403)
     await db.delete(item)
@@ -282,6 +335,7 @@ async def orders(mine: bool = False, category_id: str = '', status: str = '', q:
 @app.post('/api/orders', status_code=201)
 async def create_order(data: OrderCreate, user=Depends(current_user), db=Depends(session)):
     user = await locked_user(db, user)
+    await require_approved(db, user)
     category = await get_or_404(db, Category, data.category_id)
     require(category.is_active, 'Категория недоступна')
     multiplier = MULTIPLIERS[data.revision_package]
@@ -316,6 +370,7 @@ async def order_detail(oid: str, user=Depends(current_user), db=Depends(session)
 @app.post('/api/orders/{oid}/responses', status_code=201)
 async def respond(oid: str, data: TextInput, user=Depends(current_user), db=Depends(session)):
     user = await locked_user(db, user)
+    await require_approved(db, user)
     order = await get_or_404(db, Order, oid)
     profile = await db.get(DesignerProfile, user.id)
     require(profile and profile.is_verified, 'Для отклика нужно одобрение профиля модератором', 403)
@@ -329,6 +384,7 @@ async def respond(oid: str, data: TextInput, user=Depends(current_user), db=Depe
 @app.post('/api/orders/{oid}/assign/{rid}')
 async def assign(oid: str, rid: str, user=Depends(current_user), db=Depends(session)):
     user = await locked_user(db, user)
+    await require_approved(db, user)
     order = await get_or_404(db, Order, oid)
     require(order.customer_id == user.id, 'Нет доступа', 403)
     require(order.status == 'open', 'Исполнитель уже выбран')
@@ -348,6 +404,7 @@ async def assign(oid: str, rid: str, user=Depends(current_user), db=Depends(sess
 @app.post('/api/orders/{oid}/submit')
 async def submit(oid: str, data: FilesInput, user=Depends(current_user), db=Depends(session)):
     user = await locked_user(db, user)
+    await require_approved(db, user)
     order = await get_or_404(db, Order, oid)
     require(order.assigned_designer_id == user.id, 'Нет доступа', 403)
     require(order.status in ('in_progress', 'revision'), 'Работу сейчас нельзя сдать')
@@ -381,6 +438,7 @@ async def settle(db, order, refund=False):
 @app.post('/api/orders/{oid}/accept')
 async def accept(oid: str, user=Depends(current_user), db=Depends(session)):
     user = await locked_user(db, user)
+    await require_approved(db, user)
     order = await get_or_404(db, Order, oid)
     require(order.customer_id == user.id, 'Нет доступа', 403)
     require(order.status == 'submitted', 'Заказ не ожидает приёмки')
@@ -391,6 +449,7 @@ async def accept(oid: str, user=Depends(current_user), db=Depends(session)):
 @app.post('/api/orders/{oid}/revision')
 async def revision(oid: str, data: TextInput, user=Depends(current_user), db=Depends(session)):
     user = await locked_user(db, user)
+    await require_approved(db, user)
     order = await get_or_404(db, Order, oid)
     require(order.customer_id == user.id, 'Нет доступа', 403)
     require(order.status == 'submitted', 'Заказ не ожидает приёмки')
@@ -408,6 +467,7 @@ async def revision(oid: str, data: TextInput, user=Depends(current_user), db=Dep
 @app.post('/api/orders/{oid}/appeal', status_code=201)
 async def appeal(oid: str, data: TextInput, user=Depends(current_user), db=Depends(session)):
     user = await locked_user(db, user)
+    await require_approved(db, user)
     order = await get_or_404(db, Order, oid)
     require(user.id in (order.customer_id, order.assigned_designer_id), 'Нет доступа', 403)
     require(order.status in ('in_progress', 'submitted', 'revision'), 'Апелляция недоступна')
@@ -420,6 +480,7 @@ async def appeal(oid: str, data: TextInput, user=Depends(current_user), db=Depen
 @app.post('/api/orders/{oid}/reviews', status_code=201)
 async def review(oid: str, data: ReviewInput, user=Depends(current_user), db=Depends(session)):
     user = await locked_user(db, user)
+    await require_approved(db, user)
     order = await get_or_404(db, Order, oid)
     require(order.customer_id == user.id and order.status == 'completed', 'Отзыв доступен после завершения вашего заказа')
     require(not await db.scalar(select(Review.id).where(Review.order_id == oid)), 'Отзыв уже оставлен', 409)
@@ -559,6 +620,7 @@ async def chat(socket: WebSocket, oid: str):
             user = await db.get(User, payload['sub'])
             order = await db.get(Order, oid)
             require(user and not user.is_banned and order and participant(order, user), 'Нет доступа', 403)
+            await require_approved(db, user)
         sockets[oid].add(socket)
         await socket.send_json({'type': 'ready'})
         recent = []
@@ -574,6 +636,7 @@ async def chat(socket: WebSocket, oid: str):
                     user = await db.get(User, payload['sub'])
                     order = await db.get(Order, oid)
                     require(user and not user.is_banned and order and participant(order, user), 'Нет доступа', 403)
+                    await require_approved(db, user)
                     for url in data.attachments:
                         await owned_upload(db, url, user.id)
                     message = Message(order_id=oid, sender_id=user.id, **data.model_dump())
@@ -608,18 +671,43 @@ async def stats(user=Depends(admin), db=Depends(session)):
 async def admin_users(user=Depends(admin), db=Depends(session)):
     return [dump(u) for u in (await db.scalars(select(User).order_by(User.created_at.desc()))).all()]
 
+@app.get('/api/admin/accounts')
+async def admin_accounts(user=Depends(admin), db=Depends(session)):
+    rows = (await db.execute(select(User, AccountModeration).join(AccountModeration, AccountModeration.user_id == User.id)
+                            .where(AccountModeration.status == 'pending').order_by(AccountModeration.submitted_at))).all()
+    result = []
+    for target, review in rows:
+        profile = await db.get(DesignerProfile, target.id)
+        portfolio = (await db.scalars(select(PortfolioItem).where(PortfolioItem.designer_id == target.id))).all()
+        result.append({'user': dump(target), 'review': dump(review), 'profile': dump(profile) if profile else None,
+                       'portfolio': [dump(item) for item in portfolio]})
+    return result
+
+@app.post('/api/admin/accounts/{uid}')
+async def moderate_account(uid: str, data: AccountDecision, user=Depends(admin), db=Depends(session)):
+    user = await locked_user(db, user)
+    target = await get_or_404(db, User, uid)
+    review = await get_or_404(db, AccountModeration, uid)
+    require(target.role != 'superadmin' and review.status == 'pending', 'Нет заявки на рассмотрении')
+    if data.approved:
+        await validate_account(db, target)
+    review.status = 'approved' if data.approved else 'rejected'
+    review.reason, review.reviewed_at, review.reviewed_by = data.reason, now(), user.id
+    profile = await db.get(DesignerProfile, uid)
+    if profile:
+        profile.is_verified, profile.is_moderated = data.approved, True
+    await db.commit()
+    return dump(review)
+
 @app.get('/api/admin/designers')
 async def admin_designers(user=Depends(admin), db=Depends(session)):
     return [dump(p) for p in (await db.scalars(select(DesignerProfile).where(DesignerProfile.is_moderated == False))).all()]
 
 @app.post('/api/admin/designers/{uid}')
 async def moderate_designer(uid: str, data: Decision, user=Depends(admin), db=Depends(session)):
-    await locked_user(db, user)
-    profile = await get_or_404(db, DesignerProfile, uid)
-    profile.is_moderated = True
-    profile.is_verified = data.approved
-    await db.commit()
-    return dump(profile)
+    await get_or_404(db, DesignerProfile, uid)
+    return await moderate_account(uid, AccountDecision(approved=data.approved,
+        reason='' if data.approved else 'Дополните профиль дизайнера'), user, db)
 
 @app.get('/api/admin/reviews')
 async def admin_reviews(user=Depends(admin), db=Depends(session)):

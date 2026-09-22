@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { submitAccount } from './moderation-setup';
 
 test("mobile onboarding matches design and registration works", async ({
   page,
@@ -15,7 +16,7 @@ test("mobile onboarding matches design and registration works", async ({
     path: "test-results/welcome-mobile.png",
     fullPage: true,
   });
-  await page.getByRole("button", { name: /Найти дизайнера/ }).click();
+  await page.getByRole("button", { name: /Я заказчик/ }).click();
   await page.getByRole("button", { name: "Продолжить", exact: true }).click();
   await page.getByLabel("Ваше имя").fill("Тестовый заказчик");
   await page
@@ -26,15 +27,10 @@ test("mobile onboarding matches design and registration works", async ({
     .getByRole("button", { name: "Зарегистрироваться", exact: true })
     .click();
   await expect(
-    page.getByRole("heading", { name: "Лента заказов" }),
+    page.getByRole("heading", { name: "Оформите аккаунт" }),
   ).toBeVisible();
-  await page
-    .getByRole("link", { name: "Новый заказ", exact: true })
-    .last()
-    .click();
-  await expect(
-    page.getByText("Название задачи", { exact: true }),
-  ).toBeVisible();
+  await page.goto('/orders/new');
+  await expect(page).toHaveURL(/\/profile$/);
   await page.screenshot({
     path: "test-results/new-order-mobile.png",
     fullPage: true,
@@ -46,7 +42,7 @@ test("mobile onboarding matches design and registration works", async ({
   ).toBe(true);
   await page.reload();
   await expect(
-    page.getByText("Название задачи", { exact: true }),
+    page.getByRole("heading", { name: "Оформите аккаунт" }),
   ).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -90,14 +86,12 @@ test("customer and designer complete a real order with chat, revision and review
       })
     ).ok(),
   ).toBeTruthy();
-  expect(
-    (
-      await request.post(
-        `http://127.0.0.1:8000/api/admin/designers/${designer.user.id}`,
-        { headers: adminHeaders, data: { approved: true } },
-      )
-    ).ok(),
-  ).toBeTruthy();
+  for (const session of [customer, designer]) {
+    await submitAccount(request, session, session === designer);
+    expect((await request.post(`http://127.0.0.1:8000/api/admin/accounts/${session.user.id}`,
+      { headers: adminHeaders, data: { approved: true } })).ok()).toBeTruthy();
+    session.user.moderation_status = 'approved';
+  }
   expect(
     (
       await request.post("http://127.0.0.1:8000/api/admin/balance", {

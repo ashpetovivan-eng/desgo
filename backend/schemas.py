@@ -67,6 +67,15 @@ class ReviewInput(TextInput):
 class Decision(Schema):
     approved: bool
 
+class AccountDecision(Decision):
+    reason: str = Field(default='', max_length=2000)
+
+    @model_validator(mode='after')
+    def rejection_reason(self):
+        if not self.approved and len(self.reason) < 3:
+            raise ValueError('Укажите причину отклонения')
+        return self
+
 class BalanceEdit(Schema):
     user_id: str
     amount: Decimal = Field(ge=-10000000, le=10000000, decimal_places=2)

@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   Trash2,
   Wallet,
+  Snowflake,
 } from "lucide-react";
 import { api, post, syncUser, uploadFiles } from "../api";
 import { useAuth } from "../store";
@@ -31,6 +32,11 @@ export function ProfilePage() {
   useEffect(() => {
     load().catch((e) => setError(e.message));
   }, [load]);
+  useEffect(() => {
+    if (user.moderation_status !== 'pending') return;
+    const timer = window.setInterval(() => { syncUser().catch(() => {}); }, 15000);
+    return () => window.clearInterval(timer);
+  }, [user.moderation_status]);
   async function task(fn: () => Promise<void>) {
     setBusy(true);
     setError("");
@@ -91,6 +97,18 @@ export function ProfilePage() {
       />
       <Alert text={error} />
       <Alert text={success} success />
+      {user.role !== 'superadmin' && (
+        <section className="card stack mb-5">
+          <h2>{user.moderation_status === 'approved' ? 'Аккаунт одобрен' : user.moderation_status === 'pending' ? 'Аккаунт на модерации' : user.moderation_status === 'rejected' ? 'Нужно исправить профиль' : 'Оформите аккаунт'}</h2>
+          {user.moderation_status === 'approved' ? <p className="muted">Можно приступать к работе. Изменение профиля потребует повторной проверки.</p> : <>
+            <p className="muted">Заполните имя в сервисе, имя и фамилию, загрузите аватар.{user.role === 'designer' && ' Добавьте описание от 10 символов, навыки, диапазон цен и хотя бы одну работу в портфолио.'} Сохраните данные, затем отправьте аккаунт на проверку.</p>
+            {user.moderation_reason && <Alert text={user.moderation_reason} />}
+            {user.moderation_status === 'pending' ? <p>После одобрения администратором откроется доступ к заказам. Если изменить профиль, заявку нужно отправить заново.</p> :
+              <button className="button primary" disabled={busy} onClick={() => task(async () => { await post('/me/moderation'); })}>Отправить аккаунт на модерацию</button>}
+            <button className="text-button" disabled={busy} onClick={() => task(async () => {})}>Проверить статус</button>
+          </>}
+        </section>
+      )}
       <div className="profile-grid">
         <section className="card stack">
           <div className="flex items-center gap-4">
@@ -165,6 +183,14 @@ export function ProfilePage() {
               Для пополнения обратитесь к администратору и передайте свой ID.
             </p>
           </div>
+          {Number(user.frozen_balance) > 0 && (
+            <div className="balance-card">
+              <Snowflake size={22} aria-hidden="true" />
+              <small>Заморожено</small>
+              <strong>{rub(user.frozen_balance!)}</strong>
+              <p>Зарезервировано по вашим заказам до завершения работы или возврата.</p>
+            </div>
+          )}
           {user.role === "customer" && (
             <button
               className="button primary"
@@ -182,9 +208,9 @@ export function ProfilePage() {
               Стать дизайнером
             </button>
           )}
-          <Link to="/my-orders" className="text-button">
+          {(user.role === 'superadmin' || user.moderation_status === 'approved') && <Link to="/my-orders" className="text-button">
             История заказов →
-          </Link>
+          </Link>}
           <button
             className="text-button danger"
             onClick={async () => {
@@ -234,7 +260,7 @@ export function ProfilePage() {
               ? "Профиль одобрен. Вы можете откликаться на заказы."
               : designer.profile.is_moderated
                 ? "Профиль отклонён. Дополните его и отправьте повторно."
-                : "Профиль на модерации. Заполните информацию и добавьте портфолио."}
+                : "Заполните профиль и портфолио, затем отправьте аккаунт на модерацию кнопкой вверху."}
           </p>
           <form
             className="card stack"
@@ -297,11 +323,10 @@ export function ProfilePage() {
               </label>
             </div>
             <p className="hint">
-              Изменение профиля или добавление работ отправит его на повторную
-              модерацию.
+              После изменения профиля или портфолио отправьте аккаунт на повторную проверку.
             </p>
             <button className="button primary" disabled={busy}>
-              Сохранить и отправить на модерацию
+              Сохранить профиль дизайнера
             </button>
           </form>
           <h2 className="section-title">
@@ -371,6 +396,7 @@ export function ProfilePage() {
               Имя
               <input
                 name="first_name"
+                required
                 defaultValue={user.first_name}
                 maxLength={60}
               />
@@ -379,6 +405,7 @@ export function ProfilePage() {
               Фамилия
               <input
                 name="last_name"
+                required
                 defaultValue={user.last_name}
                 maxLength={60}
               />

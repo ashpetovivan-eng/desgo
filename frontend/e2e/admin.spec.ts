@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { submitAccount } from './moderation-setup';
 
 test("admin moderates designer, updates balance and resolves appeal in UI", async ({
   page,
@@ -30,6 +31,8 @@ test("admin moderates designer, updates balance and resolves appeal in UI", asyn
     },
   });
   await page.goto("/auth");
+  await submitAccount(request, customer);
+  await submitAccount(request, designer, true);
   await page.getByLabel("Email", { exact: true }).fill("admin@desgo.ru");
   await page.getByLabel("Пароль", { exact: true }).fill("admin123");
   await page.getByRole("button", { name: "Войти", exact: true }).click();
@@ -42,7 +45,9 @@ test("admin moderates designer, updates balance and resolves appeal in UI", asyn
     .filter({
       has: page.getByRole("heading", { name: `Профиль ${stamp}`, exact: true }),
     });
-  await card.getByRole("button", { name: "Одобрить", exact: true }).click();
+  await card.getByRole("button", { name: "Одобрить аккаунт", exact: true }).click();
+  await page.locator('.card').filter({ has: page.getByRole('heading', { name: 'admincustomer · Заказчик', exact: true }) })
+    .getByRole('button', { name: 'Одобрить аккаунт', exact: true }).click();
   await expect(page.getByText("Изменения сохранены")).toBeVisible();
   await page.getByRole("button", { name: "Балансы", exact: true }).click();
   await page

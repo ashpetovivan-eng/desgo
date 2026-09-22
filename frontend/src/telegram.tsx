@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
-import { post } from "./api";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { api, post, syncUser } from "./api";
+import Welcome from "./Welcome";
 import { useAuth } from "./store";
 import { Alert, Loading } from "./ui";
 import type { User } from "./types";
@@ -51,8 +52,16 @@ export function TelegramProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(!!tg?.initData);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [roleChosen, setRoleChosen] = useState(false);
+  const [savingRole, setSavingRole] = useState(false);
+  const [roleError, setRoleError] = useState("");
+  const [destination, setDestination] = useState<string | null>(null);
+  const user = useAuth((s) => s.user);
   const location = useLocation(),
     navigate = useNavigate();
+  useEffect(() => {
+    if (destination === location.pathname) setDestination(null);
+  }, [destination, location.pathname]);
   useEffect(() => {
     if (!tg?.initData) return;
     let active = true;
@@ -83,7 +92,7 @@ export function TelegramProvider({ children }: { children: ReactNode }) {
       if (window.history.state?.idx > 0) navigate(-1);
       else navigate("/orders", { replace: true });
     };
-    if (["/", "/orders", "/auth"].includes(location.pathname))
+    if ((!roleChosen && location.pathname !== "/terms") || ["/", "/orders", "/auth"].includes(location.pathname))
       tg.BackButton.hide();
     else tg.BackButton.show();
     tg.BackButton.onClick(back);
@@ -91,7 +100,28 @@ export function TelegramProvider({ children }: { children: ReactNode }) {
       tg.BackButton.offClick(back);
       tg.BackButton.hide();
     };
-  }, [tg, location.pathname, navigate]);
+  }, [tg, location.pathname, navigate, roleChosen]);
+  async function chooseRole(role: "customer" | "designer") {
+    if (!user || savingRole) return;
+    setSavingRole(true);
+    setRoleError("");
+    try {
+      const newDesigner = role === "designer" && user.role === "customer";
+      if (newDesigner) {
+        await api("/me/designer", {
+          method: "PUT",
+          body: JSON.stringify({ display_name: user.username }),
+        });
+        await syncUser();
+      }
+      setDestination(role === "customer" ? "/designers" : newDesigner ? "/profile" : "/orders");
+      setRoleChosen(true);
+    } catch (e) {
+      setRoleError((e as Error).message);
+    } finally {
+      setSavingRole(false);
+    }
+  }
   if (loading)
     return (
       <div className="auth-page">
@@ -111,5 +141,9 @@ export function TelegramProvider({ children }: { children: ReactNode }) {
         </button>
       </div>
     );
+  if (destination && location.pathname !== destination)
+    return <Navigate to={destination} replace />;
+  if (tg?.initData && user && !roleChosen && location.pathname !== "/terms")
+    return <Welcome onContinue={chooseRole} busy={savingRole} error={roleError} />;
   return children;
 }

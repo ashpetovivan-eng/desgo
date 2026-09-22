@@ -7,6 +7,9 @@ export interface User {
   avatar_url: string;
   role: string;
   balance: number;
+  frozen_balance?: number;
+  moderation_status?: 'draft' | 'pending' | 'approved' | 'rejected';
+  moderation_reason?: string;
   rating: number;
   reviews_count: number;
 }

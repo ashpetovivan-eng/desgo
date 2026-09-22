@@ -28,6 +28,15 @@ class User(Id, Created, Base):
     is_banned: Mapped[bool] = mapped_column(default=False)
     is_verified_email: Mapped[bool] = mapped_column(default=False)
 
+class AccountModeration(Base):
+    __tablename__ = 'account_moderation'
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), primary_key=True)
+    status: Mapped[str] = mapped_column(default='draft')
+    reason: Mapped[str] = mapped_column(Text, default='')
+    submitted_at: Mapped[datetime | None]
+    reviewed_at: Mapped[datetime | None]
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), ForeignKey('users.id'))
+
 class DesignerProfile(Base):
     __tablename__ = 'designer_profiles'
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), primary_key=True)

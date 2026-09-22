@@ -3,7 +3,11 @@
 import { Link, useNavigate } from "react-router-dom";
 type Role = "client" | "designer" | null;
 
-export default function App() {
+export default function Welcome({ onContinue, busy = false, error = "" }: {
+  onContinue?: (role: "customer" | "designer") => void;
+  busy?: boolean;
+  error?: string;
+}) {
   const [selected, setSelected] = useState<Role>(null);
   const navigate = useNavigate();
 
@@ -114,7 +118,7 @@ export default function App() {
           <div style={{ display: "flex", gap: 12, marginBottom: "auto" }}>
             <RoleCard
               id="client"
-              title="Найти дизайнера"
+              title="Я заказчик"
               description="Опишите задачу, укажите бюджет и получите предложения."
               icon={<BriefcaseIcon active={selected === "client"} />}
               selected={selected === "client"}
@@ -124,7 +128,7 @@ export default function App() {
             />
             <RoleCard
               id="designer"
-              title="Найти заказ"
+              title="Я дизайнер"
               description="Просматривайте задачи, отправляйте портфолио и зарабатывайте."
               icon={<PaletteIcon active={selected === "designer"} />}
               selected={selected === "designer"}
@@ -136,12 +140,13 @@ export default function App() {
 
           {/* Bottom Action */}
           <div style={{ paddingTop: 32 }}>
+            {error && <p role="alert" style={{ color: "#ff9a9a", marginBottom: 12 }}>{error}</p>}
             <button
-              onClick={() =>
-                navigate(
-                  `/auth?role=${selected === "designer" ? "designer" : "customer"}`,
-                )
-              }
+              onClick={() => {
+                const role = selected === "designer" ? "designer" : "customer";
+                if (onContinue) onContinue(role);
+                else navigate(`/auth?role=${role}`);
+              }}
               style={{
                 width: "100%",
                 height: 54,
@@ -160,9 +165,9 @@ export default function App() {
                   : "none",
                 fontFamily: "inherit",
               }}
-              disabled={!selected}
+              disabled={!selected || busy}
             >
-              Продолжить
+              {busy ? "Сохраняем…" : "Продолжить"}
             </button>
             <p
               style={{
@@ -173,12 +178,12 @@ export default function App() {
                 lineHeight: 1.5,
               }}
             >
-              <Link
+              {!onContinue && <Link
                 to="/auth"
                 style={{ color: "#7B9AB8", display: "block", marginBottom: 12 }}
               >
                 Уже есть аккаунт? Войти
-              </Link>
+              </Link>}
               Перед началом работы прочитайте{" "}
               <Link
                 to="/terms"
