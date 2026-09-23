@@ -31,6 +31,7 @@ from .telegram_auth import validate_init_data
 from .specializations import TOPIC_MAP
 from .notifications import enqueue, new_order, order_event, worker, notify_admins
 from .notification_api import router as notification_router
+from .growth import router as growth_router, attach_referral, reward_referral, require_channel
 
 UPLOADS = Path(os.getenv('UPLOAD_DIR', str(ROOT / 'uploads')))
 UPLOADS.mkdir(parents=True, exist_ok=True)
@@ -121,6 +122,7 @@ async def lifespan(app):
 
 app = FastAPI(title='DesGo API', lifespan=lifespan, redirect_slashes=False)
 app.include_router(notification_router)
+app.include_router(growth_router)
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_credentials=True, allow_methods=['*'], allow_headers=['*'])
 
 @app.get('/api/health')
@@ -139,6 +141,7 @@ async def register(data: Register, db=Depends(session)):
         raise HTTPException(409, 'Этот email уже зарегистрирован')
     if data.role == 'designer':
         db.add(DesignerProfile(user_id=user.id, display_name=data.username))
+    await attach_referral(db, user, data.referral_code)
     result = await tokens(db, user)
     await db.commit()
     return {**result, 'user': dump(user)}
@@ -169,6 +172,9 @@ async def telegram_login(data: TelegramLogin, db=Depends(session)):
         db.add(user)
         await db.flush()
         db.add(TelegramIdentity(telegram_id=str(telegram_user['id']), user_id=user.id))
+        start_param = telegram_user.get('_start_param', '')
+        if start_param.startswith('ref_'):
+            await attach_referral(db, user, start_param[4:])
     require(user and not user.is_banned, 'Аккаунт недоступен', 403)
     # Only the ID from verified initData may grant the project owner admin access.
     # An explicit empty environment value disables automatic promotion.
@@ -378,7 +384,7 @@ async def orders(mine: bool = False, category_id: str = '', status: str = '', q:
     return result
 
 @app.post('/api/orders', status_code=201)
-async def create_order(data: OrderCreate, user=Depends(current_user), db=Depends(session)):
+async def create_order(data: OrderCreate, user=Depends(current_user), db=Depends(session), channel=Depends(require_channel)):
     user = await locked_user(db, user)
     await require_approved(db, user)
     category = await get_or_404(db, Category, data.category_id)
@@ -418,7 +424,7 @@ async def order_detail(oid: str, user=Depends(current_user), db=Depends(session)
     return {**dump(order), 'allowed_extensions': delivery_formats(category.slug), 'responses': responses, 'files': [dump(f) for f in files], 'review': dump(review) if review else None, 'appeal': dump(appeal) if appeal else None, 'customer': public_user(await db.get(User, order.customer_id))}
 
 @app.post('/api/orders/{oid}/responses', status_code=201)
-async def respond(oid: str, data: TextInput, user=Depends(current_user), db=Depends(session)):
+async def respond(oid: str, data: TextInput, user=Depends(current_user), db=Depends(session), channel=Depends(require_channel)):
     user = await locked_user(db, user)
     await require_approved(db, user)
     order = await get_or_404(db, Order, oid)
@@ -489,6 +495,7 @@ async def settle(db, order, refund=False):
         platform = await db.scalar(select(User).where(User.email == 'admin@desgo.ru'))
         platform.balance += commission
         ledger(db, platform.id, commission, 'commission', 'Комиссия платформы 15%', order.id)
+        await reward_referral(db, order, commission, platform)
         order.status = 'completed'
     order.completed_at = now()
     await order_event(db, order, 'Средства возвращены заказчику.' if refund else 'Работа принята. Оплата зачислена исполнителю с учётом комиссии 15%.')
@@ -766,7 +773,9 @@ async def chat(socket: WebSocket, oid: str):
 
 @app.get('/api/admin/stats')
 async def stats(user=Depends(admin), db=Depends(session)):
-    return {'users': await db.scalar(select(func.count()).select_from(User)), 'orders': await db.scalar(select(func.count()).select_from(Order)), 'turnover': await db.scalar(select(func.coalesce(func.sum(Order.final_price), 0)).where(Order.status == 'completed')), 'commission': await db.scalar(select(func.coalesce(func.sum(Transaction.amount), 0)).where(Transaction.type == 'commission')), 'escrow': await db.scalar(select(func.coalesce(func.sum(Order.final_price), 0)).where(Order.status.not_in(['completed', 'refunded'])))}
+    commission = await db.scalar(select(func.coalesce(func.sum(Transaction.amount), 0)).where(Transaction.type == 'commission'))
+    expenses = -await db.scalar(select(func.coalesce(func.sum(Transaction.amount), 0)).where(Transaction.type == 'referral_expense'))
+    return {'users': await db.scalar(select(func.count()).select_from(User)), 'orders': await db.scalar(select(func.count()).select_from(Order)), 'turnover': await db.scalar(select(func.coalesce(func.sum(Order.final_price), 0)).where(Order.status == 'completed')), 'commission': commission, 'referral_expenses': expenses, 'net_commission': commission - expenses, 'escrow': await db.scalar(select(func.coalesce(func.sum(Order.final_price), 0)).where(Order.status.not_in(['completed', 'refunded'])))}
 
 @app.get('/api/admin/users')
 async def admin_users(user=Depends(admin), db=Depends(session)):

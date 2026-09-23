@@ -7,7 +7,7 @@ import { Alert } from "../ui";
 import type { User } from "../types";
 export function AuthPage() {
   const [search] = useSearchParams(),
-    [signup, setSignup] = useState(search.has("role")),
+    [signup, setSignup] = useState(search.has("role") || search.has('ref')),
     [show, setShow] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
@@ -27,6 +27,7 @@ export function AuthPage() {
         ...(signup
           ? {
               username: form.get("username"),
+              referral_code: search.get('ref') || '',
               role: search.get("role") === "designer" ? "designer" : "customer",
             }
           : {}),

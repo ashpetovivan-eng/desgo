@@ -170,6 +170,33 @@ class NotificationSettings(Base):
     campaigns: Mapped[bool] = mapped_column(default=False)
     blocked: Mapped[bool] = mapped_column(default=False)
 
+class ChannelMembership(Base):
+    __tablename__ = 'channel_memberships'
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), primary_key=True)
+    channel: Mapped[str]
+    subscribed: Mapped[bool] = mapped_column(default=False)
+    checked_at: Mapped[datetime] = mapped_column(default=now)
+
+class ReferralCode(Base):
+    __tablename__ = 'referral_codes'
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), primary_key=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True)
+
+class Referral(Created, Base):
+    __tablename__ = 'referrals'
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), primary_key=True)
+    inviter_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), index=True)
+    activated_at: Mapped[datetime | None]
+
+class ReferralReward(Id, Created, Base):
+    __tablename__ = 'referral_rewards'
+    order_id: Mapped[str] = mapped_column(String(36), ForeignKey('orders.id'), unique=True)
+    inviter_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), index=True)
+    customer_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'))
+    commission: Mapped[float] = mapped_column(Numeric(14, 2))
+    percent: Mapped[int]
+    amount: Mapped[float] = mapped_column(Numeric(14, 2))
+
 class Broadcast(Id, Created, Base):
     __tablename__ = 'broadcasts'
     created_by: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'))

@@ -17,6 +17,7 @@ class Credentials(Schema):
         return value
 
 class Register(Credentials):
+    referral_code: str = Field(default='', max_length=32, pattern=r'^[a-zA-Z0-9_-]*$')
     username: str = Field(min_length=2, max_length=60)
     role: Literal['customer', 'designer'] = 'customer'
 

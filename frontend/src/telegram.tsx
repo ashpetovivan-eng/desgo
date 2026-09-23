@@ -7,6 +7,7 @@ import { Alert, Loading } from "./ui";
 import type { User } from "./types";
 
 interface TelegramWebApp {
+  openTelegramLink?: (url: string) => void;
   requestWriteAccess?: (callback: (granted: boolean) => void) => void;
   initData: string;
   downloadFile?: (params: { url: string; file_name: string }, callback?: (accepted: boolean) => void) => void;

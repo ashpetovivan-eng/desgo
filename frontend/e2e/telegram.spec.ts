@@ -52,6 +52,7 @@ test("Telegram SDK launch signs in and uses native back button", async ({
     });
   });
   await page.route("**/api/me", (route) => route.fulfill({ json: user }));
+  await page.route('**/api/me/channel', route => route.fulfill({ json: { required: true, subscribed: true, linked: true, channel: '@steelz_design', url: 'https://t.me/steelz_design' } }));
   await page.route("**/api/orders?*", (route) => route.fulfill({ json: [] }));
   await page.route("**/api/categories", (route) => route.fulfill({ json: [] }));
   await page.goto("/");

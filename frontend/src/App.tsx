@@ -32,6 +32,7 @@ import {
 import { OrderPage } from "./pages/Order";
 import { ProfilePage } from "./pages/Profile";
 import { AdminPage } from "./pages/Admin";
+import { ChannelGate } from './Growth';
 
 function Protected() {
   const user = useAuth((s) => s.user);
@@ -104,7 +105,7 @@ function Shell() {
         </div>
       </aside>
       <main className="main-content">
-        <Outlet />
+        <ChannelGate key={user.id} allowExisting={location.pathname === '/profile' || location.pathname === '/my-orders' || location.pathname === '/admin' || /^\/orders\/(?!new$)[^/]+$/.test(location.pathname)}><Outlet /></ChannelGate>
       </main>
       <nav className="mobile-nav">
         {nav.map((n) => (

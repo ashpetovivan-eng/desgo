@@ -14,6 +14,7 @@ os.environ['DATABASE_URL'] = os.getenv('TEST_DATABASE_URL') or f'sqlite+aiosqlit
 os.environ['UPLOAD_DIR'] = str(TEST_ROOT / 'uploads')
 os.environ['JWT_SECRET'] = 'test-only-secret-never-use-in-production-123456789'
 os.environ['NOTIFICATIONS_ENABLED'] = '0'
+os.environ['REQUIRED_CHANNEL'] = ''  # Channel integration is tested separately with a mocked Telegram API.
 from fastapi.testclient import TestClient
 from backend.main import app
 from backend.db import Session
@@ -266,7 +267,7 @@ def test_designer_registration_and_role_injection(client):
     profile=client.get(f'/api/designers/{data["user"]["id"]}').json()['profile']
     assert profile['is_verified'] is False and profile['display_name']=='New designer'
 
-def telegram_data(token, uid=987654321, timestamp=None):
+def telegram_data(token, uid=987654321, timestamp=None, start_param=None):
     import hashlib
     import hmac
     import json
@@ -275,6 +276,8 @@ def telegram_data(token, uid=987654321, timestamp=None):
     fields={'auth_date': str(int(time.time()) if timestamp is None else timestamp),
             'query_id': 'test-query',
             'user': json.dumps({'id':uid,'first_name':'Telegram User','last_name':'Test'})}
+    if start_param is not None:
+        fields['start_param'] = start_param
     check='\n'.join(f'{k}={v}' for k,v in sorted(fields.items()))
     secret=hmac.new(b'WebAppData',token.encode(),hashlib.sha256).digest()
     fields['hash']=hmac.new(secret,check.encode(),hashlib.sha256).hexdigest()
@@ -564,4 +567,158 @@ def test_notification_unsubscribe_before_delivery_and_rollback(client, monkeypat
         async with Session() as db:
             item = await db.scalar(select(Notification).where(Notification.event_key == f'{uid}:consent'))
             assert item.status == 'skipped' and item.attempts == 0
+    asyncio.run(run())
+
+def test_referral_first_registration_signed_launch_and_no_rebinding(client, monkeypatch):
+    from backend.models import Referral
+    inviter, inv = auth(client, 'inviter-link@example.com')
+    info = ok(client, '/me/referrals', inviter, method='get')
+    code = info['link'].split('ref_')[1]
+    token = '123:REFERRAL_TEST'
+    monkeypatch.setenv('TELEGRAM_BOT_TOKEN', token)
+    result = client.post('/api/auth/telegram', json={'init_data': telegram_data(token, 84000001, start_param='ref_' + code)})
+    assert result.status_code == 200, result.text
+    uid = result.json()['user']['id']
+    other, other_account = auth(client, 'inviter-other@example.com')
+    other_code = ok(client, '/me/referrals', other, method='get')['link'].split('ref_')[1]
+    assert client.post('/api/auth/telegram', json={'init_data': telegram_data(token, 84000001, start_param='ref_' + other_code)}).status_code == 200
+    # Altering the launch parameter after signing must fail authentication.
+    tampered = telegram_data(token, 84000002, start_param='ref_' + code).replace(code, other_code)
+    assert client.post('/api/auth/telegram', json={'init_data': tampered}).status_code == 401
+    async def verify():
+        async with Session() as db:
+            ref = await db.get(Referral, uid)
+            assert ref.inviter_id == inv['user']['id'] and ref.activated_at is None
+    asyncio.run(verify())
+    assert ok(client, '/me/referrals', inviter, method='get')['invited'] == 1
+    assert ok(client, '/me/referrals', other, method='get')['invited'] == 0
+
+def test_referral_payout_real_accept_and_idempotency(client):
+    from backend.models import Referral
+    inviter, inv = auth(client, 'inviter-money@example.com')
+    a, customer, cu, designer, du, order, payload = setup_deal(client, 'referral-money', budget=1000)
+    async def attach():
+        async with Session() as db:
+            db.add(Referral(user_id=cu['user']['id'], inviter_id=inv['user']['id']))
+            await db.commit()
+    asyncio.run(attach())
+    before_platform = Decimal(str(ok(client, '/me', a, method='get')['balance']))
+    ok(client, f'/orders/{order["id"]}/submit', designer, {'files': [upload(client, designer)]})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        codes = list(pool.map(lambda _: client.post(f'/api/orders/{order["id"]}/accept', headers=customer).status_code, range(2)))
+    assert sorted(codes) == [200, 400]
+    info = ok(client, '/me/referrals', inviter, method='get')
+    assert info['active'] == 1 and info['percent'] == 5 and Decimal(str(info['earned'])) == Decimal('7.50')
+    assert len(info['history']) == 1
+    assert Decimal(str(ok(client, '/me', inviter, method='get')['balance'])) == Decimal('7.50')
+    assert Decimal(str(ok(client, '/me', designer, method='get')['balance'])) == Decimal('850')
+    assert Decimal(str(ok(client, '/me', a, method='get')['balance'])) - before_platform == Decimal('142.50')
+    second = ok(client, '/orders', customer, payload)
+    response = ok(client, f'/orders/{second["id"]}/responses', designer, {'text':'Repeat purchase'})
+    ok(client, f'/orders/{second["id"]}/assign/{response["id"]}', customer)
+    ok(client, f'/orders/{second["id"]}/submit', designer, {'files':[upload(client, designer)]})
+    ok(client, f'/orders/{second["id"]}/accept', customer)
+    info = ok(client, '/me/referrals', inviter, method='get')
+    assert info['active'] == 1 and Decimal(str(info['earned'])) == Decimal('15') and len(info['history']) == 2
+
+@pytest.mark.parametrize('active_before,expected', [(0,5),(3,5),(4,10),(13,10),(14,15),(28,15),(29,20),(35,20)])
+def test_referral_thresholds_and_double_reward(client, active_before, expected):
+    from sqlalchemy import select
+    from backend.models import User, Referral, ReferralReward, Order, Category
+    from backend.growth import reward_referral
+    async def run():
+        async with Session() as db:
+            owner = User(email=f'tier-owner-{active_before}@example.com', username='Owner', password_hash='unused', balance=0)
+            buyer = User(email=f'tier-buyer-{active_before}@example.com', username='Buyer', password_hash='unused')
+            db.add_all([owner, buyer]); await db.flush()
+            for i in range(active_before):
+                previous = User(email=f'tier-{active_before}-{i}@example.com', username='Prior buyer', password_hash='unused')
+                db.add(previous); await db.flush()
+                db.add(Referral(user_id=previous.id, inviter_id=owner.id, activated_at=now()))
+            db.add(Referral(user_id=buyer.id, inviter_id=owner.id))
+            category = await db.scalar(select(Category).limit(1))
+            order = Order(customer_id=buyer.id, category_id=category.id,
+                          title='Threshold', description='Threshold test', budget=1000, deadline_hours=24,
+                          revision_package='base', revision_multiplier=1, final_price=1000)
+            db.add(order); await db.flush()
+            platform = await db.scalar(select(User).where(User.email == 'admin@desgo.ru'))
+            before = Decimal(platform.balance)
+            await reward_referral(db, order, Decimal('150'), platform)
+            await db.flush()
+            await reward_referral(db, order, Decimal('150'), platform)
+            reward = await db.scalar(select(ReferralReward).where(ReferralReward.order_id == order.id))
+            amount = Decimal('150') * expected / 100
+            assert reward.percent == expected and reward.amount == amount
+            assert owner.balance == amount and before - platform.balance == amount
+            await db.rollback()
+    asyncio.run(run())
+
+@pytest.mark.parametrize('member_status,is_member,expected', [('member',False,True),('administrator',False,True),('creator',False,True),('restricted',True,True),('restricted',False,False),('left',False,False),('kicked',False,False)])
+def test_channel_membership_verified_on_server(client, monkeypatch, member_status, is_member, expected):
+    import httpx
+    import backend.growth as growth
+    token = '123:CHANNEL_TEST'
+    monkeypatch.setenv('TELEGRAM_BOT_TOKEN', token)
+    monkeypatch.setenv('REQUIRED_CHANNEL', '@steelz_design')
+    index = ['member','administrator','creator','restricted','left','kicked'].index(member_status)
+    telegram_id = 85000000 + index * 2 + int(is_member)
+    account = client.post('/api/auth/telegram', json={'init_data': telegram_data(token, telegram_id)}).json()
+    headers = {'Authorization': 'Bearer ' + account['access_token']}
+    calls = []
+    def handler(request):
+        import json
+        body = json.loads(request.content); calls.append(body)
+        assert body == {'chat_id': '@steelz_design', 'user_id': telegram_id}
+        return httpx.Response(200, json={'ok': True, 'result': {'status': member_status, 'is_member': is_member}})
+    original = httpx.AsyncClient
+    monkeypatch.setattr(growth.httpx, 'AsyncClient', lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs))
+    status = ok(client, '/me/channel/check', headers)
+    assert status['required'] and status['subscribed'] == expected
+    assert ok(client, '/me/channel', headers, method='get')['subscribed'] == expected
+    assert len(calls) == 1  # Cached checks do not call Telegram repeatedly.
+
+def test_channel_failure_blocks_new_work_but_preserves_existing_deal(client, monkeypatch):
+    import httpx
+    import backend.growth as growth
+    a, customer, cu, designer, du, order, payload = setup_deal(client, 'subscription')
+    monkeypatch.setenv('REQUIRED_CHANNEL', '@steelz_design')
+    assert client.post('/api/orders', headers=customer, json=payload).status_code == 403
+    assert client.post(f'/api/orders/{order["id"]}/responses', headers=designer, json={'text':'Another response'}).status_code == 403
+    assert client.get(f'/api/orders/{order["id"]}', headers=customer).status_code == 200
+    ok(client, f'/orders/{order["id"]}/submit', designer, {'files': [upload(client, designer)]})
+    ok(client, f'/orders/{order["id"]}/accept', customer)
+    token = '123:CHANNEL_FAILURE'
+    monkeypatch.setenv('TELEGRAM_BOT_TOKEN', token)
+    account = client.post('/api/auth/telegram', json={'init_data': telegram_data(token, 86000001)}).json()
+    headers = {'Authorization': 'Bearer ' + account['access_token']}
+    original = httpx.AsyncClient
+    monkeypatch.setattr(growth.httpx, 'AsyncClient', lambda **kwargs: original(transport=httpx.MockTransport(lambda request: httpx.Response(400, json={'ok':False})), **kwargs))
+    failed = client.post('/api/me/channel/check', headers=headers)
+    assert failed.status_code == 503 and token not in failed.text
+    assert ok(client, '/me/channel/check', a)['subscribed']  # Admin is exempt.
+
+@pytest.mark.parametrize('reason', ['refund', 'self_dealing', 'banned'])
+def test_referral_no_bonus_for_ineligible_transactions(client, reason):
+    from sqlalchemy import select
+    from backend.main import settle
+    from backend.models import User, Referral, ReferralReward, Order, Category
+    async def run():
+        async with Session() as db:
+            inviter = User(email=f'excluded-inviter-{reason}@example.com', username='Inviter', password_hash='unused', balance=0, is_banned=reason == 'banned')
+            buyer = User(email=f'excluded-buyer-{reason}@example.com', username='Buyer', password_hash='unused', balance=0)
+            executor = User(email=f'excluded-executor-{reason}@example.com', username='Executor', password_hash='unused', balance=0)
+            db.add_all([inviter, buyer, executor]); await db.flush()
+            referral = Referral(user_id=buyer.id, inviter_id=inviter.id)
+            db.add(referral)
+            category = await db.scalar(select(Category).limit(1))
+            order = Order(customer_id=buyer.id, assigned_designer_id=inviter.id if reason == 'self_dealing' else executor.id,
+                          category_id=category.id, title='Excluded', description='Excluded referral', budget=100,
+                          deadline_hours=24, revision_package='base', revision_multiplier=1, final_price=100)
+            db.add(order); await db.flush()
+            await settle(db, order, refund=reason == 'refund')
+            await db.flush()
+            assert not await db.scalar(select(ReferralReward.id).where(ReferralReward.order_id == order.id))
+            assert referral.activated_at is None
+            assert inviter.balance == (Decimal('85') if reason == 'self_dealing' else 0)
+            await db.rollback()
     asyncio.run(run())

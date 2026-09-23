@@ -10,6 +10,8 @@ interface Stats {
   orders: number;
   turnover: number;
   commission: number;
+  referral_expenses: number;
+  net_commission: number;
   escrow: number;
 }
 interface AccountApplication {
@@ -89,6 +91,8 @@ export function AdminPage() {
               ["Заказы", stats.orders],
               ["Оборот", rub(stats.turnover)],
               ["Комиссия · 15%", rub(stats.commission)],
+              ["Реферальные выплаты", rub(stats.referral_expenses || 0)],
+              ["Комиссия после бонусов", rub(stats.net_commission ?? stats.commission)],
             ].map(([title, value]) => (
               <div className="card" key={title}>
                 <small>{title}</small>

@@ -31,6 +31,8 @@ def validate_init_data(raw: str):
             raise ValueError('Invalid user')
         if not isinstance(user.get('first_name'), str):
             raise ValueError('Invalid name')
+        # The launch parameter is trusted only after verifying the full initData signature.
+        user['_start_param'] = fields.get('start_param', '')
         return user
     except (ValueError, KeyError, TypeError):
         raise HTTPException(401, 'Не удалось подтвердить вход. Закройте Mini App и откройте его снова из бота.')
