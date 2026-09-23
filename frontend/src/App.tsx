@@ -50,7 +50,7 @@ function Shell() {
   const nav = [
     { to: "/orders", title: "Лента", icon: Compass },
     { to: "/my-orders", title: "Мои заказы", icon: BriefcaseBusiness },
-    { to: "/designers", title: "Дизайнеры", icon: Palette },
+    { to: "/designers", title: "Исполнители", icon: Palette },
     { to: "/profile", title: "Профиль", icon: UserRound },
   ].filter((item) => approved || item.to === '/profile');
   if (!approved && location.pathname !== '/profile')
@@ -59,7 +59,7 @@ function Shell() {
     <div className="app-shell">
       <aside className="sidebar">
         <Link className="brand" to="/orders">
-          DesGo<span>Дизайн по запросу</span>
+          DesGo<span>Услуги по запросу</span>
         </Link>
         <nav>
           {nav.map((n) => (

@@ -54,7 +54,7 @@ def setup_deal(c, suffix, package='base', budget=100):
     approve_account(c, customer, cu['user']['id'], a)
     approve_account(c, designer, du['user']['id'], a, designer=True)
     ok(c, '/admin/balance', a, {'user_id': cu['user']['id'], 'amount': 10000, 'description': 'Test topup'})
-    category = c.get('/api/categories').json()[0]['id']
+    category = next(x['id'] for x in c.get('/api/categories').json() if x['slug'] == 'other')
     payload = {'title': 'Test design order', 'description': 'Create a beautiful design please.', 'category_id': category, 'budget': budget, 'deadline_hours': 24, 'revision_package': package}
     order = ok(c, '/orders', customer, payload)
     response = ok(c, f'/orders/{order["id"]}/responses', designer, {'text': 'I can do this'})
@@ -369,6 +369,41 @@ def test_admin_chat_media_and_scoped_download(client):
     ticket = link['url'].split('?token=')[1]
     assert c.get(other + '?token=' + ticket).status_code == 403
     assert c.get('/api/me', headers={'Authorization': 'Bearer ' + ticket}).status_code == 401
+
+@pytest.mark.parametrize('slug,filename,mime,content', [
+    ('youtube', 'preview.png', 'image/png', None),
+    ('coding', 'main.py', 'text/x-python', b'print("hello")\n'),
+    ('coding', 'index.js', 'application/javascript', b'console.log("hello");'),
+    ('video-editing', 'clip.mp4', 'video/mp4', b'\x00\x00\x00\x18ftypisom' + b'\x00' * 20),
+])
+def test_delivery_category_formats(client, slug, filename, mime, content):
+    c = client
+    a, customer, cu, designer, du, _, payload = setup_deal(c, 'formats' + filename.replace('.', ''))
+    category = next(x for x in c.get('/api/categories').json() if x['slug'] == slug)
+    order = ok(c, '/orders', customer, {**payload, 'category_id': category['id']})
+    response = ok(c, f'/orders/{order["id"]}/responses', designer, {'text': 'Ready'})
+    ok(c, f'/orders/{order["id"]}/assign/{response["id"]}', customer)
+    oid = order['id']
+    wrong_name, wrong_data, wrong_type = ('wrong.pdf', b'%PDF-1.7 example', 'application/pdf')
+    assert c.post('/api/upload', params={'order_id': oid}, headers=designer,
+                  files={'file': (wrong_name, wrong_data, wrong_type)}).status_code == 400
+    wrong = c.post('/api/upload', headers=designer, files={'file': (wrong_name, wrong_data, wrong_type)}).json()[0]['file_url']
+    assert c.post(f'/api/orders/{oid}/submit', headers=designer, json={'files': [wrong]}).status_code == 400
+    if content is None:
+        buffer = io.BytesIO()
+        Image.new('RGB', (8, 8), 'blue').save(buffer, 'PNG')
+        content = buffer.getvalue()
+    uploaded = c.post('/api/upload', params={'order_id': oid}, headers=designer, files={'file': (filename, content, mime)})
+    assert uploaded.status_code == 201, uploaded.text
+    url = uploaded.json()[0]['file_url']
+    ok(c, f'/orders/{oid}/submit', designer, {'files': [url]})
+    assert Path(url).suffix in ok(c, f'/orders/{oid}', customer, method='get')['allowed_extensions']
+    link = ok(c, url[4:] + '/link', customer)
+    downloaded = c.get(link['url'] + '&preview=true')
+    assert downloaded.content == content
+    if slug == 'coding':
+        assert 'attachment' in downloaded.headers['content-disposition']
+        assert downloaded.headers['content-type'].startswith('text/plain')
 
 def test_production_spa_and_api_not_found(client):
     from backend.main import DIST

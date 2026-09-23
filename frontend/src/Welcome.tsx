@@ -85,7 +85,7 @@ export default function Welcome({ onContinue, busy = false, error = "" }: {
                 letterSpacing: "0.1px",
               }}
             >
-              Дизайн по запросу — быстро и просто.
+              Дизайн, монтаж и код — в одном месте.
             </p>
           </div>
 
@@ -128,7 +128,7 @@ export default function Welcome({ onContinue, busy = false, error = "" }: {
             />
             <RoleCard
               id="designer"
-              title="Я дизайнер"
+              title="Я исполнитель"
               description="Просматривайте задачи, отправляйте портфолио и зарабатывайте."
               icon={<PaletteIcon active={selected === "designer"} />}
               selected={selected === "designer"}

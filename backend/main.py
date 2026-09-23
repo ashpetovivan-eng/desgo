@@ -26,11 +26,13 @@ from .models import *
 from .schemas import *
 from .security import current_user, admin, tokens, decode, hash_password, rate_limit, require_approved, SECRET
 from jose import jwt
+from .file_policy import delivery_formats, TEXT_SOURCE
 from .telegram_auth import validate_init_data
 
 UPLOADS = Path(os.getenv('UPLOAD_DIR', str(ROOT / 'uploads')))
 UPLOADS.mkdir(parents=True, exist_ok=True)
 CATEGORIES = [('YouTube-превью', 'youtube'), ('Логотип', 'logo'), ('Оформление соцсетей', 'social'), ('Баннер', 'banner'), ('Миниатюра', 'thumbnail'), ('3D', '3d'), ('Моушн-дизайн', 'motion'), ('Другое', 'other')]
+CATEGORIES += [('Монтаж видео', 'video-editing'), ('Программирование', 'coding')]
 MULTIPLIERS = {'base': Decimal('1'), 'standard': Decimal('1.2'), 'premium': Decimal('1.5')}
 validate_cloud_config()
 file_storage = configured_storage()
@@ -230,7 +232,7 @@ async def validate_account(db, user):
     if user.role == 'designer':
         profile = await db.get(DesignerProfile, user.id)
         require(profile and len(profile.display_name.strip()) >= 2 and len(profile.bio.strip()) >= 10 and bool(profile.skills),
-                'Заполните имя дизайнера, описание (от 10 символов) и навыки')
+                'Заполните имя исполнителя, описание (от 10 символов) и навыки')
         require(profile.min_budget >= 100 and profile.max_budget >= profile.min_budget, 'Проверьте диапазон цен')
         require(await db.scalar(select(func.count()).select_from(PortfolioItem).where(PortfolioItem.designer_id == user.id)) > 0,
                 'Добавьте хотя бы одну работу в портфолио')
@@ -334,7 +336,7 @@ async def remove_portfolio(pid: str, user=Depends(current_user), db=Depends(sess
 
 @app.get('/api/categories')
 async def categories(db=Depends(session)):
-    return [dump(c) for c in (await db.scalars(select(Category).where(Category.is_active == True))).all()]
+    return [{**dump(c), 'allowed_extensions': delivery_formats(c.slug)} for c in (await db.scalars(select(Category).where(Category.is_active == True))).all()]
 
 @app.get('/api/orders')
 async def orders(mine: bool = False, category_id: str = '', status: str = '', q: str = '', min_budget: float = 0, max_budget: float = 100000000, user=Depends(current_user), db=Depends(session)):
@@ -376,6 +378,7 @@ async def create_order(data: OrderCreate, user=Depends(current_user), db=Depends
 @app.get('/api/orders/{oid}')
 async def order_detail(oid: str, user=Depends(current_user), db=Depends(session)):
     order = await get_or_404(db, Order, oid)
+    category = await db.get(Category, order.category_id)
     has_response = await db.scalar(select(OrderResponse.id).where(OrderResponse.order_id == oid, OrderResponse.designer_id == user.id))
     require(order.status == 'open' or participant(order, user) or has_response, 'Нет доступа', 403)
     responses = []
@@ -389,7 +392,7 @@ async def order_detail(oid: str, user=Depends(current_user), db=Depends(session)
     files = (await db.scalars(select(OrderFile).where(OrderFile.order_id == oid))).all() if participant(order, user) else []
     review = await db.scalar(select(Review).where(Review.order_id == oid))
     appeal = await db.scalar(select(Appeal).where(Appeal.order_id == oid)) if participant(order, user) else None
-    return {**dump(order), 'responses': responses, 'files': [dump(f) for f in files], 'review': dump(review) if review else None, 'appeal': dump(appeal) if appeal else None, 'customer': public_user(await db.get(User, order.customer_id))}
+    return {**dump(order), 'allowed_extensions': delivery_formats(category.slug), 'responses': responses, 'files': [dump(f) for f in files], 'review': dump(review) if review else None, 'appeal': dump(appeal) if appeal else None, 'customer': public_user(await db.get(User, order.customer_id))}
 
 @app.post('/api/orders/{oid}/responses', status_code=201)
 async def respond(oid: str, data: TextInput, user=Depends(current_user), db=Depends(session)):
@@ -432,8 +435,12 @@ async def submit(oid: str, data: FilesInput, user=Depends(current_user), db=Depe
     order = await get_or_404(db, Order, oid)
     require(order.assigned_designer_id == user.id, 'Нет доступа', 403)
     require(order.status in ('in_progress', 'revision'), 'Работу сейчас нельзя сдать')
+    category = await db.get(Category, order.category_id)
+    extensions = delivery_formats(category.slug)
     for url in data.files:
         upload = await owned_upload(db, url, user.id)
+        require(Path(upload.file_url).suffix.lower() in extensions,
+                'Для этой категории допустимы: ' + ', '.join(extensions))
         db.add(OrderFile(order_id=oid, file_url=url, file_type=upload.file_type, uploaded_by=user.id, description=data.description))
     order.status = 'submitted'
     order.first_submitted_at = order.first_submitted_at or now()
@@ -514,6 +521,7 @@ async def review(oid: str, data: ReviewInput, user=Depends(current_user), db=Dep
     return dump(item)
 
 ALLOWED = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.pdf': 'application/pdf', '.zip': 'application/zip', '.psd': 'image/vnd.adobe.photoshop', '.mp4': 'video/mp4', '.txt': 'text/plain'}
+ALLOWED.update({extension: 'text/plain' for extension in TEXT_SOURCE})
 
 def validate_file(path, suffix):
     with path.open('rb') as stream:
@@ -533,14 +541,22 @@ def validate_file(path, suffix):
         require(head.startswith(b'8BPS'), 'Некорректный PSD')
     elif suffix == '.mp4':
         require(head[4:8] == b'ftyp', 'Некорректный MP4')
-    elif suffix == '.txt':
+    elif suffix in TEXT_SOURCE:
         try:
-            path.read_text(encoding='utf-8')
+            content = path.read_text(encoding='utf-8-sig')
+            require('\x00' not in content, 'Исходный код должен быть текстовым файлом')
         except UnicodeDecodeError:
             raise HTTPException(400, 'Текстовый файл должен быть в UTF-8')
 
 @app.post('/api/upload', status_code=201)
-async def upload(files: list[UploadFile] | None = File(default=None), file: UploadFile | None = File(default=None), user=Depends(current_user), db=Depends(session)):
+async def upload(files: list[UploadFile] | None = File(default=None), file: UploadFile | None = File(default=None), order_id: str = '', user=Depends(current_user), db=Depends(session)):
+    extensions = None
+    if order_id:
+        await require_approved(db, user)
+        order = await get_or_404(db, Order, order_id)
+        require(order.assigned_designer_id == user.id and order.status in ('in_progress', 'revision'), 'Сдача работы недоступна', 403)
+        category = await db.get(Category, order.category_id)
+        extensions = delivery_formats(category.slug)
     incoming = (files or []) + ([file] if file else [])
     require(1 <= len(incoming) <= 20, 'Загрузите от 1 до 20 файлов')
     paths, result, stored_names = [], [], []
@@ -548,8 +564,9 @@ async def upload(files: list[UploadFile] | None = File(default=None), file: Uplo
     try:
         for item in incoming:
             suffix = Path(item.filename or '').suffix.lower()
-            require(suffix in ALLOWED, 'Допустимы PNG, JPG, WebP, GIF, PDF, ZIP, PSD, MP4, TXT')
-            require(item.content_type in (ALLOWED[suffix], 'application/octet-stream', 'application/x-zip-compressed'), 'Тип файла не соответствует расширению')
+            require(suffix in ALLOWED, 'Этот формат файла не поддерживается')
+            require(extensions is None or suffix in extensions, 'Допустимые форматы работы: ' + ', '.join(extensions or []))
+            require(suffix in TEXT_SOURCE or item.content_type in (ALLOWED[suffix], 'application/octet-stream', 'application/x-zip-compressed'), 'Тип файла не соответствует расширению')
             name = f'{uuid4()}{suffix}'
             path = UPLOADS / name
             paths.append(path)
@@ -756,7 +773,7 @@ async def admin_designers(user=Depends(admin), db=Depends(session)):
 async def moderate_designer(uid: str, data: Decision, user=Depends(admin), db=Depends(session)):
     await get_or_404(db, DesignerProfile, uid)
     return await moderate_account(uid, AccountDecision(approved=data.approved,
-        reason='' if data.approved else 'Дополните профиль дизайнера'), user, db)
+        reason='' if data.approved else 'Дополните профиль исполнителя'), user, db)
 
 @app.get('/api/admin/reviews')
 async def admin_reviews(user=Depends(admin), db=Depends(session)):

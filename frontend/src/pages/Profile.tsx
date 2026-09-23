@@ -221,7 +221,7 @@ export function ProfilePage() {
               </p>
               <span className="tag">
                 {user.role === "designer"
-                  ? "Дизайнер"
+                  ? "Исполнитель"
                   : user.role === "superadmin"
                     ? "Администратор"
                     : "Заказчик"}
@@ -271,7 +271,7 @@ export function ProfilePage() {
             <button
               className="button secondary"
               disabled={busy}
-              onClick={() => setConfirmation({ title: 'Стать дизайнером?', description: 'Понадобится заполнить услуги, добавить портфолио и пройти проверку. Заказывать дизайн вы по-прежнему сможете.', run: async () => {
+              onClick={() => setConfirmation({ title: 'Стать исполнителем?', description: 'Понадобится заполнить услуги, добавить портфолио и пройти проверку. Заказывать услуги вы по-прежнему сможете.', run: async () => {
                   await api("/me/designer", {
                     method: "PUT",
                     body: JSON.stringify({ display_name: user.username }),
@@ -279,7 +279,7 @@ export function ProfilePage() {
                 } })}
             >
               <Palette size={18} />
-              Стать дизайнером
+              Стать исполнителем
             </button>
           )}
           {(user.role === 'superadmin' || user.moderation_status === 'approved') && <Link to="/my-orders" className="text-button">
@@ -344,7 +344,7 @@ export function ProfilePage() {
           >
             <div className="two-cols">
               <label>
-                Имя дизайнера
+                Имя исполнителя
                 <input
                   name="display_name"
                   defaultValue={designer.profile.display_name}
@@ -405,14 +405,14 @@ export function ProfilePage() {
               После изменения профиля или портфолио отправьте аккаунт на повторную проверку.
             </p>
             <button className="button primary" disabled={busy}>
-              {busy ? 'Сохраняем…' : 'Сохранить профиль дизайнера'}
+              {busy ? 'Сохраняем…' : 'Сохранить профиль исполнителя'}
             </button>
             <p className="hint" aria-live="polite">{designerDirty ? 'Изменения ещё не сохранены' : 'Показаны сохранённые данные'}</p>
           </form>
           <h2 className="section-title" id="portfolio-data">
             Портфолио · {designer.portfolio.length}/20
           </h2>
-          <p className="hint mb-4">Добавьте от 1 до 20 примеров ваших работ. Изображения сохраняются сразу после загрузки.</p>
+          <p className="hint mb-4">Добавьте от 1 до 20 примеров: дизайн, кадры из видео или скриншоты приложений. Изображения сохраняются сразу после загрузки.</p>
           <label className="upload-zone mb-5">
             <span className="button secondary">{busy ? 'Загрузка…' : 'Добавить работы в портфолио'}</span>
             <input

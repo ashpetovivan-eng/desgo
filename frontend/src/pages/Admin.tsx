@@ -117,10 +117,10 @@ export function AdminPage() {
               </button>
             ))}
           </div>
-          <p className="hint mb-4">{tab === 'accounts' ? 'Проверьте данные и портфолио. При возврате укажите, что именно нужно исправить — пользователь увидит эту причину.' : tab === 'reviews' ? 'Одобренные отзывы появятся в профиле дизайнера.' : tab === 'appeals' ? 'Сначала откройте заказ и переписку, затем выберите решение по оплате.' : 'Выберите пользователя и укажите сумму. Пополнение и списание сохранятся в истории операций.'}</p>
+          <p className="hint mb-4">{tab === 'accounts' ? 'Проверьте данные и портфолио. При возврате укажите, что именно нужно исправить — пользователь увидит эту причину.' : tab === 'reviews' ? 'Одобренные отзывы появятся в профиле исполнителя.' : tab === 'appeals' ? 'Сначала откройте заказ и переписку, затем выберите решение по оплате.' : 'Выберите пользователя и укажите сумму. Пополнение и списание сохранятся в истории операций.'}</p>
           {tab === 'accounts' && (accounts.length ? accounts.map(({ user: applicant, profile, portfolio }) => (
             <section className="card stack mb-4" key={applicant.id}>
-              <h2>{applicant.username} · {applicant.role === 'designer' ? 'Дизайнер' : 'Заказчик'}</h2>
+              <h2>{applicant.username} · {applicant.role === 'designer' ? 'Исполнитель' : 'Заказчик'}</h2>
               <img src={applicant.avatar_url} alt="Аватар заявителя" className="rounded-xl" width={80} height={80} />
               <p>{applicant.first_name} {applicant.last_name}</p>
               <small>ID: {applicant.id}</small>
@@ -289,7 +289,7 @@ export function AdminPage() {
               <select name="outcome">
                 <option value="refund">Вернуть всю сумму заказчику</option>
                 <option value="pay_designer">
-                  Оплатить дизайнеру, удержать 15%
+                  Оплатить исполнителю, удержать 15%
                 </option>
               </select>
             </label>

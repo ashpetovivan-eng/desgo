@@ -65,7 +65,7 @@ test("customer and designer complete a real order with chat, revision and review
         email: `${prefix}${stamp}@example.com`,
         password,
         username:
-          prefix === "customer" ? "Мария · заказчик" : "Алексей · дизайнер",
+          prefix === "customer" ? "Мария · заказчик" : "Алексей · исполнитель",
       },
     });
     expect(r.ok()).toBeTruthy();
@@ -80,7 +80,7 @@ test("customer and designer complete a real order with chat, revision and review
         headers: designerHeaders,
         data: {
           display_name: "Алексей",
-          bio: "Дизайнер обложек и айдентики",
+          bio: "Исполнитель обложек и айдентики",
           skills: ["Figma", "Photoshop"],
         },
       })
@@ -184,9 +184,9 @@ test("customer and designer complete a real order with chat, revision and review
       .getByRole("dialog")
       .locator("input[type=file]")
       .setInputFiles({
-        name: "design.txt",
-        mimeType: "text/plain",
-        buffer: Buffer.from("Design delivery"),
+        name: "design.png",
+        mimeType: "image/png",
+        buffer: originalImage,
       });
     await dp.getByRole("button", { name: "Отправить", exact: true }).click();
     await expect(dp.getByRole("dialog")).not.toBeVisible();

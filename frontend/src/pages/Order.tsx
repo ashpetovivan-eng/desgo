@@ -74,7 +74,9 @@ export function OrderPage() {
       setBusy(true);
       setError("");
       try {
-        const result = await uploadFiles(files);
+        if (files.some(file => !order?.allowed_extensions.includes('.' + file.name.split('.').pop()?.toLowerCase())))
+          throw new Error('Выберите файлы в форматах: ' + order?.allowed_extensions.join(', '));
+        const result = await uploadFiles(files, id);
         await action("submit", {
           files: result.map((f) => f.file_url),
           description: text,
@@ -200,7 +202,7 @@ export function OrderPage() {
                 !owner &&
                 user.role === "customer" && (
                   <Link className="button secondary" to="/profile">
-                    Стать дизайнером для отклика
+                    Стать исполнителем для отклика
                   </Link>
                 )}
               {assigned &&
@@ -347,7 +349,7 @@ export function OrderPage() {
                 ))
               ) : (
                 <Empty title="Ожидаем первые отклики">
-                  Дизайнеры увидят ваш заказ в ленте.
+                  Исполнители увидят ваш заказ в ленте.
                 </Empty>
               )}
             </>
@@ -362,7 +364,7 @@ export function OrderPage() {
               <p className="muted">
                 Подтвердите, что результат вас устраивает. После приёмки{" "}
                 {rub(Number(order.final_price) * 0.85)} будет перечислено
-                дизайнеру, комиссия платформы составит 15%.
+                исполнителю, комиссия платформы составит 15%.
               </p>
             ) : (
               <>
@@ -390,6 +392,7 @@ export function OrderPage() {
                     Выберите файлы работы
                     <input
                       type="file"
+                      accept={order.allowed_extensions.join(',')}
                       multiple
                       required
                       onChange={(e) =>
@@ -397,8 +400,7 @@ export function OrderPage() {
                       }
                     />
                     <small>
-                      До 50 МБ на файл · PNG, JPG, WebP, GIF, PDF, ZIP, PSD,
-                      MP4, TXT
+                      До 50 МБ на файл · {order.allowed_extensions.join(', ')}
                     </small>
                   </label>
                 )}

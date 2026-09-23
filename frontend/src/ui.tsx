@@ -24,7 +24,7 @@ export const date = (value: string) =>
     minute: "2-digit",
   });
 export const statuses: Record<string, string> = {
-  open: "Ищем дизайнера",
+  open: "Ищем исполнителя",
   in_progress: "В работе",
   submitted: "На проверке",
   revision: "Нужны правки",

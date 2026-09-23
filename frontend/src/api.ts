@@ -69,13 +69,13 @@ export async function syncUser() {
   const user = await api<User>("/me");
   useAuth.getState().setUser(user);
 }
-export async function uploadFiles(files: FileList | File[]) {
+export async function uploadFiles(files: FileList | File[], orderId?: string) {
   const list = Array.from(files);
   if (list.some((f) => f.size > 50 * 1024 * 1024))
     throw new Error("Максимальный размер файла — 50 МБ");
   const form = new FormData();
   list.forEach((f) => form.append("files", f));
-  return api<Upload[]>("/upload", { method: "POST", body: form });
+  return api<Upload[]>("/upload" + (orderId ? `?order_id=${encodeURIComponent(orderId)}` : ''), { method: "POST", body: form });
 }
 export interface FileAccess { url: string; original_name: string; file_type: string }
 export async function fileAccess(url: string) {

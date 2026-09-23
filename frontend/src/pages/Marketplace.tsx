@@ -324,6 +324,7 @@ export function CreateOrderPage() {
                 required
               />
             </label>
+            {category && <p className="hint">Форматы готовой работы: {categories.find(c => c.id === category)?.allowed_extensions.join(', ')}. Ограничения действуют при сдаче результата, материалы для обсуждения можно отправлять в чат.</p>}
           </>
         )}
         {step === 2 && (
@@ -360,7 +361,7 @@ export function CreateOrderPage() {
             </fieldset>
             <p className="hint flex gap-2">
               <LockKeyhole size={16} />
-              Деньги будут зарезервированы при публикации. Дизайнер получит оплату после принятия работы.
+              Деньги будут зарезервированы при публикации. Исполнитель получит оплату после принятия работы.
             </p>
           </>
         )}
@@ -450,8 +451,8 @@ export function DesignersPage() {
   return (
     <>
       <PageTitle
-        title="Дизайнеры"
-        subtitle="Люди, которые превращают идеи в дизайн"
+        title="Исполнители"
+        subtitle="Специалисты по дизайну, монтажу и программированию"
       />
       <Alert text={error} />
       {!data && !error ? (
@@ -472,7 +473,7 @@ export function DesignersPage() {
               <h2>{d.profile.display_name}</h2>
               <Stars rating={d.rating} />
               <p className="muted line-clamp-2">
-                {d.profile.bio || "Дизайнер DesGo"}
+                {d.profile.bio || "Исполнитель DesGo"}
               </p>
               <div className="chips">
                 {d.profile.skills.map((s) => (
@@ -486,7 +487,7 @@ export function DesignersPage() {
           ))}
         </div>
       ) : (
-        <Empty title="Дизайнеры скоро появятся">
+        <Empty title="Исполнители скоро появятся">
           Здесь будут профили, одобренные модератором.
         </Empty>
       )}
@@ -504,7 +505,7 @@ export function DesignerPage() {
   }, [id]);
   return (
     <>
-      <PageTitle title="Профиль дизайнера" back />
+      <PageTitle title="Профиль исполнителя" back />
       <Alert text={error} />
       {!data ? (
         !error && <Loading />
@@ -549,7 +550,7 @@ export function DesignerPage() {
                   <a href={p.file_url} target="_blank" rel="noreferrer">
                     <img
                       src={p.file_url}
-                      alt={p.description || "Работа дизайнера"}
+                      alt={p.description || "Работа исполнителя"}
                     />
                   </a>
                   {p.description && <figcaption>{p.description}</figcaption>}

@@ -15,6 +15,7 @@ export interface User {
   reviews_count: number;
 }
 export interface Category {
+  allowed_extensions: string[];
   id: string;
   name: string;
   slug: string;
@@ -69,6 +70,7 @@ export interface Appeal {
   resolution: string;
 }
 export interface Order {
+  allowed_extensions: string[];
   id: string;
   title: string;
   description: string;
