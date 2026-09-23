@@ -121,6 +121,7 @@ export function OrderPage() {
     <>
       <PageTitle title="Заказ" back action={<Badge status={order.status} />} />
       <Alert text={!modal ? error : ""} />
+      <div className="next-action card mb-5"><strong>Что дальше</strong><p>{order.status === 'open' ? owner ? 'Дождитесь откликов и выберите исполнителя ниже.' : 'Изучите задачу и отправьте отклик с примерами работ.' : order.status === 'in_progress' || order.status === 'revision' ? assigned ? 'Обсудите детали в чате. Когда работа будет готова, нажмите «Сдать работу».' : 'Исполнитель работает над задачей. Детали можно уточнить в чате.' : order.status === 'submitted' ? owner ? 'Откройте файлы работы. Затем примите результат или запросите правку.' : 'Работа отправлена. Ожидайте решения заказчика.' : order.status === 'disputed' ? 'Спор рассматривает администратор. Пояснения и файлы можно добавить в чат.' : order.status === 'completed' ? 'Заказ завершён. Файлы и переписка доступны ниже.' : 'Деньги возвращены заказчику. История заказа сохранена.'}</p></div>
       <div className="detail-grid">
         <div>
           <section className="card stack">
@@ -168,7 +169,7 @@ export function OrderPage() {
               <LockKeyhole size={16} />
               {["completed", "refunded"].includes(order.status)
                 ? "Расчёты по заказу завершены"
-                : "Оплата защищена escrow"}
+                : "Деньги зарезервированы до завершения заказа"}
             </div>
             <p className="hint">
               Пакет {order.revision_package} · Использовано правок:{" "}
@@ -522,6 +523,20 @@ function Chat({ orderId, status }: { orderId: string; status: string }) {
     };
   }, [orderId, user.id, status]);
   useEffect(() => {
+    let active = true;
+    const refresh = () => api<ChatMessage[]>(`/orders/${orderId}/messages`).then(history => {
+      if (active) setMessages(existing => {
+        if (JSON.stringify(existing) === JSON.stringify(history)) return existing;
+        const all = new Map(existing.map(m => [m.id, m]));
+        history.forEach(m => all.set(m.id, m));
+        return [...all.values()].sort((a, b) => a.created_at.localeCompare(b.created_at));
+      });
+    }).catch(() => {});
+    refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [orderId]);
+  useEffect(() => {
     end.current?.scrollIntoView({ block: "nearest" });
   }, [messages]);
   async function attach(files: FileList | null) {
@@ -566,7 +581,8 @@ function Chat({ orderId, status }: { orderId: string; status: string }) {
               key={m.id}
               className={`message ${m.sender_id === user.id ? "own" : ""}`}
             >
-              <p>{m.text}</p>
+              <small>{m.sender_role === 'superadmin' ? '🛡 Администратор · ' : ''}{m.sender_name || (m.sender_id === user.id ? 'Вы' : 'Участник заказа')}</small>
+              <p className="preserve">{m.text}</p>
               {m.attachments.map((url, i) => (
                 <FileLink key={url} url={url} label={`Вложение ${i + 1}`} />
               ))}
@@ -581,6 +597,7 @@ function Chat({ orderId, status }: { orderId: string; status: string }) {
         <div ref={end} />
       </div>
       <Alert text={error} />
+      <p className="hint px-3">Скрепка — прикрепить файл. Фото и MP4 можно посмотреть в чате и скачать без сжатия. До 50 МБ на файл.</p>
       {attachments.length > 0 && (
         <div className="chips p-3">
           {attachments.map((a, i) => (

@@ -77,22 +77,24 @@ export async function uploadFiles(files: FileList | File[]) {
   list.forEach((f) => form.append("files", f));
   return api<Upload[]>("/upload", { method: "POST", body: form });
 }
+export interface FileAccess { url: string; original_name: string; file_type: string }
+export async function fileAccess(url: string) {
+  if (!/^\/api\/files\/[a-zA-Z0-9_.-]+$/.test(url)) throw new Error("Некорректный адрес файла");
+  return post<FileAccess>(url.slice(4) + '/link');
+}
 export async function downloadFile(url: string) {
-  await api("/me");
-  const response = await fetch(
-    `${url}?token=${encodeURIComponent(useAuth.getState().access_token)}`,
-  );
-  if (!response.ok) throw new Error("Не удалось скачать файл");
-  const blob = await response.blob(),
-    href = URL.createObjectURL(blob),
-    a = document.createElement("a");
-  const disposition = response.headers.get("content-disposition") || "";
-  const utf = disposition.match(/filename\*=utf-8''([^;]+)/i),
-    plain = disposition.match(/filename="([^"]+)"/);
+  const file = await fileAccess(url);
+  const href = new URL(file.url, location.origin).href;
+  const tg = window.Telegram?.WebApp;
+  if (tg?.initData && tg.isVersionAtLeast('8.0') && tg.downloadFile) {
+    tg.downloadFile({ url: href, file_name: file.original_name });
+    return;
+  }
+  if (tg?.initData && tg.openLink) { tg.openLink(href); return; }
+  const a = document.createElement('a');
   a.href = href;
-  a.download = utf
-    ? decodeURIComponent(utf[1])
-    : plain?.[1] || url.split("/").pop() || "file";
+  a.download = file.original_name;
+  document.body.appendChild(a);
   a.click();
-  setTimeout(() => URL.revokeObjectURL(href), 1000);
+  a.remove();
 }

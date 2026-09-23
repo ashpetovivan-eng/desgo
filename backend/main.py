@@ -24,7 +24,8 @@ from .cloud_config import validate_cloud_config
 from .storage import configured_storage
 from .models import *
 from .schemas import *
-from .security import current_user, admin, tokens, decode, hash_password, rate_limit, require_approved
+from .security import current_user, admin, tokens, decode, hash_password, rate_limit, require_approved, SECRET
+from jose import jwt
 from .telegram_auth import validate_init_data
 
 UPLOADS = Path(os.getenv('UPLOAD_DIR', str(ROOT / 'uploads')))
@@ -153,9 +154,17 @@ async def telegram_login(data: TelegramLogin, db=Depends(session)):
         await db.flush()
         db.add(TelegramIdentity(telegram_id=str(telegram_user['id']), user_id=user.id))
     require(user and not user.is_banned, 'Аккаунт недоступен', 403)
+    # Only the ID from verified initData may grant the project owner admin access.
+    # An explicit empty environment value disables automatic promotion.
+    owner_id = os.getenv('TELEGRAM_OWNER_ID', '6368182350').strip()
+    if owner_id and str(telegram_user['id']) == owner_id:
+        user.role = 'superadmin'
+        profile = await db.get(DesignerProfile, user.id)
+        if profile:
+            profile.is_verified = False
     result = await tokens(db, user)
     await db.commit()
-    return {**result, 'user': dump(user)}
+    return {**result, 'user': {**dump(user), 'role_selected': await role_selected(db, user)}}
 
 @app.post('/api/auth/refresh', dependencies=[Depends(rate_limit)])
 async def refresh(data: Refresh, db=Depends(session)):
@@ -182,9 +191,24 @@ async def me(user=Depends(current_user), db=Depends(session)):
     frozen = await db.scalar(select(func.coalesce(func.sum(Order.final_price), 0)).where(
         Order.customer_id == user.id, Order.status.not_in(['completed', 'refunded'])))
     review = await db.get(AccountModeration, user.id)
-    return {**dump(user), 'frozen_balance': frozen,
+    return {**dump(user), 'frozen_balance': frozen, 'role_selected': await role_selected(db, user),
             'moderation_status': 'approved' if user.role == 'superadmin' else review.status if review else 'draft',
             'moderation_reason': review.reason if review else ''}
+
+async def role_selected(db, user):
+    return bool(user.role in ('designer', 'superadmin') or await db.get(RoleSelection, user.id)
+                or await db.get(AccountModeration, user.id))
+
+@app.post('/api/me/role')
+async def select_role(data: RoleInput, user=Depends(current_user), db=Depends(session)):
+    user = await locked_user(db, user)
+    if not await role_selected(db, user):
+        if data.role == 'designer':
+            user.role = 'designer'
+            db.add(DesignerProfile(user_id=user.id, display_name=user.username))
+        db.add(RoleSelection(user_id=user.id))
+        await db.commit()
+    return {'role_selected': True}
 
 async def reset_moderation(db, user):
     if user.role == 'superadmin':
@@ -569,13 +593,18 @@ async def upload(files: list[UploadFile] | None = File(default=None), file: Uplo
         for item in incoming:
             await item.close()
 
-@app.get('/api/files/{name}')
-async def download(name: str, token: str = '', db=Depends(session)):
+async def accessible_file(name, token, db):
     record = await db.scalar(select(Upload).where(Upload.file_url == f'/api/files/{name}'))
     require(record is not None, 'Файл не найден', 404)
     public = await db.scalar(select(PortfolioItem.id).where(PortfolioItem.file_url == record.file_url)) or await db.scalar(select(User.id).where(User.avatar_url == record.file_url))
     if not public:
-        payload = decode(token)
+        try:
+            payload = decode(token, 'file')
+            require(payload.get('file') == name, 'Нет доступа', 403)
+        except HTTPException as exc:
+            if exc.status_code != 401:
+                raise
+            payload = decode(token)
         user = await db.get(User, payload['sub'])
         require(user and not user.is_banned, 'Нет доступа', 403)
         allowed = user.id == record.user_id or user.role == 'superadmin'
@@ -588,9 +617,25 @@ async def download(name: str, token: str = '', db=Depends(session)):
                     allowed = True
                     break
         require(allowed, 'Нет доступа', 403)
+    return record, public
+
+@app.post('/api/files/{name}/link')
+async def file_link(name: str, user=Depends(current_user), db=Depends(session)):
+    ticket = jwt.encode({'sub': user.id, 'type': 'file', 'file': name,
+                         'exp': now() + timedelta(minutes=30)}, SECRET, algorithm='HS256')
+    record, public = await accessible_file(name, ticket, db)
+    return {'url': f'/api/files/{name}?token={ticket}', 'original_name': record.original_name,
+            'file_type': record.file_type}
+
+@app.get('/api/files/{name}')
+async def download(name: str, request: Request, token: str = '', preview: bool = False, db=Depends(session)):
+    record, public = await accessible_file(name, token, db)
+    inline = preview and record.file_type.startswith(('image/', 'video/')) or bool(public)
     if file_storage:
-        return await file_storage.response(name, record.file_type, record.original_name, bool(public))
-    return FileResponse(UPLOADS / name, media_type=record.file_type, filename=record.original_name, content_disposition_type='inline' if public and record.file_type.startswith('image/') else 'attachment', headers={'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store'})
+        return await file_storage.response(name, record.file_type, record.original_name, inline, request.headers.get('range'))
+    return FileResponse(UPLOADS / name, media_type=record.file_type, filename=record.original_name,
+                        content_disposition_type='inline' if inline else 'attachment',
+                        headers={'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store'})
 
 @app.get('/api/orders/{oid}/messages')
 async def messages(oid: str, user=Depends(current_user), db=Depends(session)):
@@ -598,7 +643,11 @@ async def messages(oid: str, user=Depends(current_user), db=Depends(session)):
     require(participant(order, user), 'Нет доступа', 403)
     await db.execute(update(Message).where(Message.order_id == oid, Message.sender_id != user.id).values(is_read=True))
     await db.commit()
-    return [dump(m) for m in (await db.scalars(select(Message).where(Message.order_id == oid).order_by(Message.created_at))).all()]
+    return [await message_data(db, m) for m in (await db.scalars(select(Message).where(Message.order_id == oid).order_by(Message.created_at))).all()]
+
+async def message_data(db, message):
+    sender = await db.get(User, message.sender_id)
+    return {**dump(message), 'sender_name': sender.username, 'sender_role': sender.role}
 
 sockets = defaultdict(set)
 
@@ -642,7 +691,7 @@ async def chat(socket: WebSocket, oid: str):
                     message = Message(order_id=oid, sender_id=user.id, **data.model_dump())
                     db.add(message)
                     await db.commit()
-                    event = jsonable_encoder({'type': 'message', 'message': dump(message)})
+                    event = jsonable_encoder({'type': 'message', 'message': await message_data(db, message)})
                 for peer in list(sockets[oid]):
                     try:
                         await peer.send_json(event)

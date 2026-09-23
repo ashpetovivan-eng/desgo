@@ -28,6 +28,10 @@ class User(Id, Created, Base):
     is_banned: Mapped[bool] = mapped_column(default=False)
     is_verified_email: Mapped[bool] = mapped_column(default=False)
 
+class RoleSelection(Base):
+    __tablename__ = 'role_selections'
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), primary_key=True)
+
 class AccountModeration(Base):
     __tablename__ = 'account_moderation'
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), primary_key=True)

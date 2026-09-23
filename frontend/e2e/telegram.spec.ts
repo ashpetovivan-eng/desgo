@@ -33,6 +33,7 @@ test("Telegram SDK launch signs in and uses native back button", async ({
     username: "Telegram User",
     role: "customer",
     moderation_status: 'approved',
+    role_selected: true,
     balance: 0,
     avatar_url: "",
     first_name: "Telegram",
@@ -55,10 +56,8 @@ test("Telegram SDK launch signs in and uses native back button", async ({
   await page.route("**/api/categories", (route) => route.fulfill({ json: [] }));
   await page.goto("/");
   await page.route('**/api/designers', route => route.fulfill({ json: [] }));
-  await page.getByRole('button', { name: 'Я заказчик' }).click();
-  await page.getByRole('button', { name: 'Продолжить', exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "Дизайнеры", exact: true }),
+    page.getByRole("heading", { name: "Лента заказов", exact: true }),
   ).toBeVisible();
   expect(logins).toBe(1);
   await page

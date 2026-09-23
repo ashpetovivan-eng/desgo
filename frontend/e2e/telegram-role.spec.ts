@@ -2,10 +2,11 @@ import { test, expect } from '@playwright/test';
 
 for (const initialRole of ['customer', 'designer']) {
   test(`Telegram role selection: ${initialRole}`, async ({ page }) => {
-    let role = initialRole;
+    let role = 'customer';
+    let selected = false;
     let updates = 0;
     let fail = true;
-    const user = () => ({ id: 'test-user', username: 'Tester', email: 'test@telegram.invalid', role, moderation_status: 'approved', balance: 0, rating: 0, reviews_count: 0 });
+    const user = () => ({ id: 'test-user', username: 'Tester', email: 'test@telegram.invalid', role, moderation_status: 'approved', role_selected: selected, balance: 0, rating: 0, reviews_count: 0 });
     await page.addInitScript(() => {
       const noop = () => {};
       (window as any).Telegram = { WebApp: {
@@ -20,14 +21,15 @@ for (const initialRole of ['customer', 'designer']) {
       let data: unknown = [];
       if (path === '/api/auth/telegram') data = { user: user(), access_token: 'test', refresh_token: 'test' };
       if (path === '/api/me') data = user();
-      if (path === '/api/me/designer') {
+      if (path === '/api/me/role') {
         updates++;
         if (fail) {
           fail = false;
           await route.fulfill({ status: 503, json: { detail: 'Попробуйте снова' } });
           return;
         }
-        role = 'designer';
+        role = route.request().postDataJSON().role;
+        selected = true;
         data = {};
       }
       if (path === '/api/designers/test-user') data = { ...user(), profile: { skills: [], display_name: 'Tester', min_budget: 100, max_budget: 1000 }, portfolio: [] };
@@ -36,23 +38,14 @@ for (const initialRole of ['customer', 'designer']) {
     await page.goto('/');
     await expect(page.getByText('Выберите роль', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Продолжить', exact: true })).toBeDisabled();
-    await page.getByRole('button', { name: 'Я заказчик' }).click();
-    await page.getByRole('button', { name: 'Продолжить', exact: true }).click();
-    await expect(page).toHaveURL(/\/designers$/);
-    expect(updates).toBe(0);
+    await page.getByRole('button').nth(initialRole === 'customer' ? 0 : 1).click();
+    await page.getByRole('button').nth(2).click();
+    await expect(page.getByRole('alert')).toBeVisible();
+    await page.getByRole('button').nth(2).click();
+    await expect(page).toHaveURL(/\/profile$/);
+    expect(updates).toBe(2);
     await page.reload();
-    await expect(page.getByText('Выберите роль', { exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Я дизайнер' }).click();
-    await page.getByRole('button', { name: 'Продолжить', exact: true }).click();
-    if (initialRole === 'customer') {
-      await expect(page.getByRole('alert')).toHaveText('Попробуйте снова');
-      await page.getByRole('button', { name: 'Продолжить', exact: true }).click();
-      await expect(page).toHaveURL(/\/profile$/);
-      expect(updates).toBe(2);
-    } else {
-      await expect(page).toHaveURL(/\/orders$/);
-      expect(updates).toBe(0);
-    }
-    await expect(page.getByText('Выберите роль', { exact: true })).toHaveCount(0);
+    await expect(page.locator('.profile-grid')).toBeVisible();
+    expect(updates).toBe(2);
   });
 }

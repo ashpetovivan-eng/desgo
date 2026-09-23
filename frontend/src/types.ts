@@ -10,6 +10,7 @@ export interface User {
   frozen_balance?: number;
   moderation_status?: 'draft' | 'pending' | 'approved' | 'rejected';
   moderation_reason?: string;
+  role_selected?: boolean;
   rating: number;
   reviews_count: number;
 }
@@ -91,6 +92,8 @@ export interface Order {
   appeal: Appeal | null;
 }
 export interface ChatMessage {
+  sender_name?: string;
+  sender_role?: string;
   id: string;
   sender_id: string;
   text: string;

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
-import { api, post, syncUser } from "./api";
+import { post, syncUser } from "./api";
 import Welcome from "./Welcome";
 import { useAuth } from "./store";
 import { Alert, Loading } from "./ui";
@@ -8,6 +8,8 @@ import type { User } from "./types";
 
 interface TelegramWebApp {
   initData: string;
+  downloadFile?: (params: { url: string; file_name: string }, callback?: (accepted: boolean) => void) => void;
+  openLink?: (url: string) => void;
   ready: () => void;
   expand: () => void;
   isVersionAtLeast: (version: string) => boolean;
@@ -52,11 +54,12 @@ export function TelegramProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(!!tg?.initData);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
-  const [roleChosen, setRoleChosen] = useState(false);
+
   const [savingRole, setSavingRole] = useState(false);
   const [roleError, setRoleError] = useState("");
   const [destination, setDestination] = useState<string | null>(null);
   const user = useAuth((s) => s.user);
+  const roleChosen = !!user?.role_selected || user?.role === "designer" || user?.role === "superadmin";
   const location = useLocation(),
     navigate = useNavigate();
   useEffect(() => {
@@ -106,16 +109,9 @@ export function TelegramProvider({ children }: { children: ReactNode }) {
     setSavingRole(true);
     setRoleError("");
     try {
-      const newDesigner = role === "designer" && user.role === "customer";
-      if (newDesigner) {
-        await api("/me/designer", {
-          method: "PUT",
-          body: JSON.stringify({ display_name: user.username }),
-        });
-        await syncUser();
-      }
-      setDestination(role === "customer" ? "/designers" : newDesigner ? "/profile" : "/orders");
-      setRoleChosen(true);
+      await post('/me/role', { role });
+      await syncUser();
+      setDestination('/profile');
     } catch (e) {
       setRoleError((e as Error).message);
     } finally {

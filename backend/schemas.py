@@ -26,6 +26,9 @@ class Refresh(Schema):
 class TelegramLogin(Schema):
     init_data: str = Field(min_length=1, max_length=16384)
 
+class RoleInput(Schema):
+    role: Literal['customer', 'designer']
+
 class ProfileEdit(Schema):
     username: str = Field(min_length=2, max_length=60)
     first_name: str = Field(default='', max_length=60)

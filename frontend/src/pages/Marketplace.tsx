@@ -143,6 +143,7 @@ export function OrdersPage({ mine = false }: { mine?: boolean }) {
           />
         </div>
       </section>
+      {(q || category || status || min || max) && <button className="text-button mb-4" onClick={() => { setQ(''); setCategory(''); setStatus(''); setMin(''); setMax(''); }}>Сбросить фильтры</button>}
       <Alert text={error} />
       {error && (
         <button className="text-button" onClick={() => setRetry((x) => x + 1)}>
@@ -189,6 +190,7 @@ export function OrdersPage({ mine = false }: { mine?: boolean }) {
           {mine
             ? "Создайте заказ или откликнитесь на задачу в ленте."
             : "Попробуйте изменить фильтры или опубликуйте свою задачу."}
+          <Link className="button secondary mt-4" to={mine ? '/orders/new' : '/my-orders'}>{mine ? 'Создать первый заказ' : 'Мои заказы'}</Link>
         </Empty>
       )}
     </>
@@ -271,6 +273,7 @@ export function CreateOrderPage() {
   return (
     <div className="form-page">
       <PageTitle title="Новый заказ" back />
+      <p className="muted mb-4">Шаг {step} из 3 · {step === 1 ? 'Расскажите о задаче' : step === 2 ? 'Укажите бюджет и срок' : 'Проверьте стоимость перед публикацией'}</p>
       <div className="steps">
         {["Задача", "Бюджет и срок", "Правки"].map((s, i) => (
           <div className={step >= i + 1 ? "active" : ""} key={s}>
@@ -357,7 +360,7 @@ export function CreateOrderPage() {
             </fieldset>
             <p className="hint flex gap-2">
               <LockKeyhole size={16} />
-              Сумма будет заморожена на escrow до подтверждения работы.
+              Деньги будут зарезервированы при публикации. Дизайнер получит оплату после принятия работы.
             </p>
           </>
         )}
@@ -389,6 +392,8 @@ export function CreateOrderPage() {
               </div>
             </fieldset>
             <div className="summary card">
+              <h2>{title}</h2>
+              <p className="muted">{categories.find(c => c.id === category)?.name}</p>
               <div>
                 <span>Бюджет</span>
                 <span>{rub(budget)}</span>
@@ -398,13 +403,13 @@ export function CreateOrderPage() {
                 <span>{deadline} ч</span>
               </div>
               <div className="total">
-                <strong>Итого в escrow</strong>
+                <strong>Будет заморожено</strong>
                 <strong>{rub(price)}</strong>
               </div>
               <small>На вашем балансе: {rub(user.balance)}</small>
             </div>
             {Number(user.balance) < price && (
-              <Alert text="Недостаточно средств. Попросите администратора пополнить баланс по ID из профиля." />
+              <div className="stack"><Alert text={`Не хватает ${rub(price - Number(user.balance))}. Передайте администратору свой ID для пополнения.`} /><code className="user-id">{user.id}</code><p className="hint">ID можно выделить и скопировать. После пополнения нажмите кнопку ниже — введённая задача сохранится на этом экране.</p><button type="button" className="button secondary" onClick={() => syncUser().catch(e => setError(e.message))}>Обновить баланс</button></div>
             )}
           </>
         )}

@@ -303,6 +303,73 @@ def test_telegram_login_identity_and_bad_signatures(client, monkeypatch):
     monkeypatch.delenv('TELEGRAM_BOT_TOKEN')
     assert client.post('/api/auth/telegram',json={'init_data':signed}).status_code==503
 
+def test_telegram_owner_admin_access(client, monkeypatch):
+    token = '123456:TEST_OWNER_TOKEN_NOT_REAL'
+    monkeypatch.setenv('TELEGRAM_BOT_TOKEN', token)
+    monkeypatch.setenv('TELEGRAM_OWNER_ID', '')
+    signed = telegram_data(token, uid=6368182350)
+    first = client.post('/api/auth/telegram', json={'init_data': signed})
+    assert first.status_code == 200
+    assert first.json()['user']['role'] == 'customer'
+    monkeypatch.delenv('TELEGRAM_OWNER_ID')
+    promoted = client.post('/api/auth/telegram', json={'init_data': signed})
+    assert promoted.status_code == 200
+    assert promoted.json()['user']['id'] == first.json()['user']['id']
+    assert promoted.json()['user']['role'] == 'superadmin'
+    headers = {'Authorization': 'Bearer ' + promoted.json()['access_token']}
+    assert client.get('/api/admin/accounts', headers=headers).status_code == 200
+    assert client.get('/api/me', headers=headers).json()['moderation_status'] == 'approved'
+    outsider = client.post('/api/auth/telegram', json={'init_data': telegram_data(token, uid=6368182351)})
+    assert outsider.json()['user']['role'] == 'customer'
+    assert client.get('/api/admin/accounts', headers={'Authorization': 'Bearer ' + outsider.json()['access_token']}).status_code == 403
+    forged = telegram_data(token, uid=6368182351).replace('6368182351', '6368182350')
+    assert client.post('/api/auth/telegram', json={'init_data': forged}).status_code == 401
+
+def test_role_selection_saved_in_database(client, monkeypatch):
+    token = '123:ROLE_TEST'
+    monkeypatch.setenv('TELEGRAM_BOT_TOKEN', token)
+    for uid, role in [(123450001, 'customer'), (123450002, 'designer')]:
+        data = {'init_data': telegram_data(token, uid=uid)}
+        first = client.post('/api/auth/telegram', json=data).json()
+        assert first['user']['role_selected'] is False
+        headers = {'Authorization': 'Bearer ' + first['access_token']}
+        ok(client, '/me/role', headers, {'role': role})
+        again = client.post('/api/auth/telegram', json=data).json()
+        assert again['user']['role_selected'] is True
+        assert again['user']['role'] == role
+        ok(client, '/me/role', headers, {'role': 'designer' if role == 'customer' else 'customer'})
+        assert ok(client, '/me', headers, method='get')['role'] == role
+
+def test_admin_chat_media_and_scoped_download(client):
+    c = client
+    admin_headers, customer, cu, designer, du, order, _ = setup_deal(c, 'adminmedia')
+    image = upload(c, admin_headers, image=True)
+    oid = order['id']
+    with c.websocket_connect(f'/api/ws/orders/{oid}') as customer_ws, c.websocket_connect(f'/api/ws/orders/{oid}') as admin_ws:
+        customer_ws.send_json({'token': customer['Authorization'].split()[1]})
+        assert customer_ws.receive_json()['type'] == 'ready'
+        admin_ws.send_json({'token': admin_headers['Authorization'].split()[1]})
+        assert admin_ws.receive_json()['type'] == 'ready'
+        admin_ws.send_json({'text': 'Сообщение администратора', 'attachments': [image]})
+        received = customer_ws.receive_json()['message']
+        assert received['sender_role'] == 'superadmin'
+        assert received['text'] == 'Сообщение администратора'
+    history = ok(c, f'/orders/{oid}/messages', customer, method='get')
+    assert history[-1]['sender_role'] == 'superadmin'
+    link = ok(c, image[4:] + '/link', customer)
+    assert link['file_type'] == 'image/png'
+    original = c.get(link['url'])
+    assert original.status_code == 200 and original.content.startswith(b'\x89PNG')
+    assert 'attachment' in original.headers['content-disposition']
+    preview = c.get(link['url'] + '&preview=true')
+    assert 'inline' in preview.headers['content-disposition'] and preview.content == original.content
+    assert c.get(link['url'] + '&preview=true', headers={'Range': 'bytes=0-7'}).status_code == 206
+    assert c.get(image).status_code == 401
+    other = upload(c, admin_headers)
+    ticket = link['url'].split('?token=')[1]
+    assert c.get(other + '?token=' + ticket).status_code == 403
+    assert c.get('/api/me', headers={'Authorization': 'Bearer ' + ticket}).status_code == 401
+
 def test_production_spa_and_api_not_found(client):
     from backend.main import DIST
     if not (DIST / 'index.html').exists():

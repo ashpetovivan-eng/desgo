@@ -138,6 +138,7 @@ test("customer and designer complete a real order with chat, revision and review
   await cp.getByRole("button", { name: "Продолжить", exact: true }).click();
   await cp.getByRole("button", { name: /Standard/ }).click();
   await cp.getByRole("button", { name: "Опубликовать задачу" }).click();
+  await expect(cp).toHaveURL(/\/orders\/[0-9a-f-]{36}$/);
   await expect(
     cp.getByRole("heading", { name: "Обложка для нового видео" }),
   ).toBeVisible();
@@ -162,6 +163,21 @@ test("customer and designer complete a real order with chat, revision and review
   await expect(
     cp.getByText("Здравствуйте! Приступаю к работе.", { exact: true }),
   ).toBeVisible();
+  const originalImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGNkYPjPgA0wYRUdtBIAy0MBD1YkjLoAAAAASUVORK5CYII=', 'base64');
+  await cp.locator('.chat input[type=file]').setInputFiles({ name: 'chat-photo.png', mimeType: 'image/png', buffer: originalImage });
+  await expect(cp.locator('.chat .chips')).toBeVisible();
+  await cp.locator('.chat button.send').click();
+  const preview = dp.getByAltText('chat-photo.png');
+  await expect(preview).toBeVisible();
+  await expect.poll(() => preview.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(8);
+  const downloadEvent = dp.waitForEvent('download');
+  await dp.locator('.chat .file-link').click();
+  const downloaded = await downloadEvent;
+  expect(downloaded.suggestedFilename()).toBe('chat-photo.png');
+  const stream = await downloaded.createReadStream();
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
+  expect(Buffer.concat(chunks).equals(originalImage)).toBeTruthy();
   async function submit() {
     await dp.getByRole("button", { name: "Сдать работу", exact: true }).click();
     await dp

@@ -68,10 +68,10 @@ class SupabaseStorage:
     async def remove(self, name):
         await self.request('DELETE', f'/object/{self.bucket}', json={'prefixes': [name]})
 
-    async def response(self, name, mime, original_name, public):
+    async def response(self, name, mime, original_name, public, byte_range=None):
         client = self.client()
         try:
-            request = client.build_request('GET', f'{self.base}/object/{self.bucket}/{quote(name, safe="")}')
+            request = client.build_request('GET', f'{self.base}/object/{self.bucket}/{quote(name, safe="")}', headers={'Range': byte_range} if byte_range else {})
             response = await client.send(request, stream=True)
         except httpx.RequestError:
             await client.aclose()
@@ -89,8 +89,9 @@ class SupabaseStorage:
                 await response.aclose()
                 await client.aclose()
 
-        disposition = 'inline' if public and mime.startswith('image/') else 'attachment'
-        return StreamingResponse(body(), media_type=mime, headers={
+        disposition = 'inline' if public and mime.startswith(('image/', 'video/')) else 'attachment'
+        range_headers = {key: response.headers[key] for key in ('content-range', 'accept-ranges', 'content-length') if key in response.headers}
+        return StreamingResponse(body(), status_code=response.status_code, media_type=mime, headers={**range_headers,
             'Content-Disposition': f"{disposition}; filename*=UTF-8''{quote(original_name, safe='')}",
             'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store'})
 
