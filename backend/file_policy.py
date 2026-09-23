@@ -5,6 +5,7 @@ CODE = ['.py', '.js', '.ts', '.jsx', '.tsx', '.html', '.css', '.json', '.sql', '
         '.yaml', '.yml', '.toml', '.xml', '.ipynb', '.zip']
 TEXT_SOURCE = set(CODE) - {'.zip'}
 POLICY = {
+    'web-design': IMAGE + ['.pdf', '.psd', '.zip'],
     'youtube': IMAGE, 'thumbnail': IMAGE, 'banner': IMAGE,
     'logo': IMAGE + ['.pdf', '.psd'],
     'social': IMAGE + ['.gif', '.psd', '.zip'],

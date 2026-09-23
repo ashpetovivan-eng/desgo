@@ -45,6 +45,7 @@ export interface Review {
   is_approved: boolean;
 }
 export interface Designer extends User {
+  specializations?: string[];
   profile: DesignerProfile;
   portfolio: Portfolio[];
   reviews: Review[];

@@ -159,3 +159,35 @@ class TelegramIdentity(Base):
     __tablename__ = 'telegram_identities'
     telegram_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), unique=True)
+
+class NotificationSettings(Base):
+    __tablename__ = 'notification_settings'
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), primary_key=True)
+    topics: Mapped[list] = mapped_column(JSON, default=lambda: [])
+    enabled: Mapped[bool] = mapped_column(default=False)
+    new_orders: Mapped[bool] = mapped_column(default=True)
+    events: Mapped[bool] = mapped_column(default=True)
+    campaigns: Mapped[bool] = mapped_column(default=False)
+    blocked: Mapped[bool] = mapped_column(default=False)
+
+class Broadcast(Id, Created, Base):
+    __tablename__ = 'broadcasts'
+    created_by: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'))
+    text: Mapped[str] = mapped_column(Text)
+    audience: Mapped[str] = mapped_column(default='all')
+    topic: Mapped[str] = mapped_column(default='')
+    status: Mapped[str] = mapped_column(default='draft')
+
+class Notification(Id, Created, Base):
+    __tablename__ = 'notifications'
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'))
+    event_key: Mapped[str] = mapped_column(String(200), unique=True)
+    kind: Mapped[str]
+    text: Mapped[str] = mapped_column(Text)
+    path: Mapped[str] = mapped_column(default='/profile')
+    broadcast_id: Mapped[str | None] = mapped_column(String(36), ForeignKey('broadcasts.id'))
+    status: Mapped[str] = mapped_column(default='pending', index=True)
+    attempts: Mapped[int] = mapped_column(default=0)
+    available_at: Mapped[datetime] = mapped_column(default=now)
+    last_error: Mapped[str] = mapped_column(default='')
+    sent_at: Mapped[datetime | None]

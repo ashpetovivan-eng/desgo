@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
+import { NotificationPreferences } from '../Notifications';
 import {
   Camera,
   Copy,
@@ -461,6 +462,7 @@ export function ProfilePage() {
         </>
       )}
       {settingUp && <div className="setup-finish card stack"><h2>Последний шаг — проверка аккаунта</h2><p className="muted">{canSubmit ? 'Все обязательные разделы сохранены.' : 'Завершите шаги и сохраните изменения перед отправкой.'}</p><button className="button primary" disabled={busy || !canSubmit} onClick={() => task(async () => { await post('/me/moderation'); }, 'Заявка отправлена. Дождитесь одобрения.')}>Отправить на проверку</button><button className="text-button" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>К списку шагов ↑</button></div>}
+      <NotificationPreferences />
       {editing && (
         <Modal title="Редактировать профиль" onClose={() => { setBasicDirty(false); close(); }}>
           {personalForm}

@@ -1135,6 +1135,8 @@ code {
 .setup-progress { display: flex; justify-content: space-between; gap: 12px; color: #b8c8d8; }
 .setup-overview { gap: 14px; }
 .empty-action { display: flex; justify-content: center; width: 100%; margin-top: 20px; }
+.notification-toggle { display: flex; align-items: center; gap: 12px; text-transform: none; letter-spacing: normal; font-size: 14px; color: #b8c8d8; }
+.notification-toggle input { flex: 0 0 auto; width: 20px; height: 20px; margin: 0; accent-color: #2481cc; }
 .profile-progress { width: 100%; height: 6px; accent-color: #2481cc; border: 0; border-radius: 8px; overflow: hidden; }
 .profile-progress::-webkit-progress-bar { background: #1f2e3d; }
 .profile-progress::-webkit-progress-value { background: #2481cc; }

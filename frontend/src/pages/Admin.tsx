@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Snowflake } from "lucide-react";
+import { Broadcasts } from '../Broadcasts';
 import { api, post, syncUser } from "../api";
 import type { Appeal, DesignerProfile, Portfolio, Review, User } from "../types";
 import { Alert, Empty, Loading, Modal, PageTitle, Stars, rub } from "../ui";
@@ -107,6 +108,7 @@ export function AdminPage() {
               ["reviews", "Отзывы"],
               ["appeals", "Апелляции"],
               ["balance", "Балансы"],
+              ["broadcasts", "Рассылки"],
             ].map(([id, title]) => (
               <button
                 key={id}
@@ -117,7 +119,8 @@ export function AdminPage() {
               </button>
             ))}
           </div>
-          <p className="hint mb-4">{tab === 'accounts' ? 'Проверьте данные и портфолио. При возврате укажите, что именно нужно исправить — пользователь увидит эту причину.' : tab === 'reviews' ? 'Одобренные отзывы появятся в профиле исполнителя.' : tab === 'appeals' ? 'Сначала откройте заказ и переписку, затем выберите решение по оплате.' : 'Выберите пользователя и укажите сумму. Пополнение и списание сохранятся в истории операций.'}</p>
+          <p className="hint mb-4">{tab === 'broadcasts' ? 'Создайте черновик, проверьте текст и аудиторию, затем подтвердите отправку.' : tab === 'accounts' ? 'Проверьте данные и портфолио. При возврате укажите, что именно нужно исправить — пользователь увидит эту причину.' : tab === 'reviews' ? 'Одобренные отзывы появятся в профиле исполнителя.' : tab === 'appeals' ? 'Сначала откройте заказ и переписку, затем выберите решение по оплате.' : 'Выберите пользователя и укажите сумму. Пополнение и списание сохранятся в истории операций.'}</p>
+          {tab === 'broadcasts' && <Broadcasts />}
           {tab === 'accounts' && (accounts.length ? accounts.map(({ user: applicant, profile, portfolio }) => (
             <section className="card stack mb-4" key={applicant.id}>
               <h2>{applicant.username} · {applicant.role === 'designer' ? 'Исполнитель' : 'Заказчик'}</h2>

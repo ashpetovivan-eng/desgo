@@ -19,6 +19,7 @@ for (const initialRole of ['customer', 'designer']) {
     await page.route('**/api/**', async route => {
       const path = new URL(route.request().url()).pathname;
       let data: unknown = [];
+      if (path === '/api/me/notifications') data = { topics: [], enabled: false, events: true, new_orders: true, campaigns: false, linked: true, blocked: false };
       if (path === '/api/auth/telegram') data = { user: user(), access_token: 'test', refresh_token: 'test' };
       if (path === '/api/me') data = user();
       if (path === '/api/me/role') {

@@ -49,6 +49,7 @@ class DesignerEdit(Schema):
         return self
 
 class OrderCreate(Schema):
+    specialization: str = Field(default='', max_length=40)
     title: str = Field(min_length=3, max_length=150)
     description: str = Field(min_length=10, max_length=10000)
     category_id: str

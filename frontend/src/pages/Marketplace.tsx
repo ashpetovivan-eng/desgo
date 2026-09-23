@@ -11,6 +11,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { api, post, syncUser } from "../api";
+import type { Specialization } from '../Notifications';
 import { useAuth } from "../store";
 import type { Category, Order, Designer } from "../types";
 import {
@@ -220,6 +221,9 @@ const packages = [
   },
 ];
 export function CreateOrderPage() {
+  const [specializations, setSpecializations] = useState<Specialization[]>([]);
+  const [specialization, setSpecialization] = useState('');
+  useEffect(() => { api<Specialization[]>('/specializations').then(setSpecializations).catch(() => {}); }, []);
   const navigate = useNavigate(),
     user = useAuth((s) => s.user)!,
     [step, setStep] = useState(1),
@@ -258,6 +262,7 @@ export function CreateOrderPage() {
         title,
         description,
         category_id: category,
+        specialization,
         budget: Number(budget),
         deadline_hours: deadline,
         revision_package: pack,
@@ -305,7 +310,7 @@ export function CreateOrderPage() {
                     className={`chip ${category === c.id ? "selected" : ""}`}
                     aria-pressed={category === c.id}
                     key={c.id}
-                    onClick={() => setCategory(c.id)}
+                    onClick={() => { setCategory(c.id); setSpecialization(''); }}
                   >
                     {c.name}
                   </button>
@@ -324,7 +329,7 @@ export function CreateOrderPage() {
                 required
               />
             </label>
-            {category && <p className="hint">Форматы готовой работы: {categories.find(c => c.id === category)?.allowed_extensions.join(', ')}. Ограничения действуют при сдаче результата, материалы для обсуждения можно отправлять в чат.</p>}
+            {category && <><label>Специализация исполнителя<select value={specialization} onChange={e => setSpecialization(e.target.value)}><option value="">Любая в этой категории</option>{specializations.filter(t => t.categories.includes(categories.find(c => c.id === category)?.slug || '')).map(t => <option value={t.id} key={t.id}>{t.name}</option>)}</select><small>Уточните направление, чтобы уведомление получили подходящие исполнители.</small></label><p className="hint">Форматы готовой работы: {categories.find(c => c.id === category)?.allowed_extensions.join(', ')}. Ограничения действуют при сдаче результата, материалы для обсуждения можно отправлять в чат.</p></>}
           </>
         )}
         {step === 2 && (
@@ -476,7 +481,7 @@ export function DesignersPage() {
                 {d.profile.bio || "Исполнитель DesGo"}
               </p>
               <div className="chips">
-                {d.profile.skills.map((s) => (
+                {[...new Set([...(d.specializations || []), ...d.profile.skills])].map((s) => (
                   <span className="tag" key={s}>
                     {s}
                   </span>
@@ -532,7 +537,7 @@ export function DesignerPage() {
             )}
             <p className="preserve">{data.profile.bio}</p>
             <div className="chips">
-              {data.profile.skills.map((s) => (
+              {[...new Set([...(data.specializations || []), ...data.profile.skills])].map((s) => (
                 <span key={s} className="tag">
                   {s}
                 </span>

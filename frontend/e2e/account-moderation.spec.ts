@@ -12,6 +12,7 @@ for (const role of ['customer', 'designer']) {
     await page.route('**/api/**', async route => {
       const path = new URL(route.request().url()).pathname;
       let json: unknown = [];
+      if (path === '/api/me/notifications') json = { topics: [], enabled: false, events: true, new_orders: true, campaigns: false, linked: false, blocked: false };
       if (path === '/api/me') json = { ...user, moderation_status: status, moderation_reason: status === 'rejected' ? 'Уточните описание' : '' };
       if (path === '/api/me/moderation') { status = 'pending'; json = { status }; }
       if (path === '/api/designers/applicant') json = { ...user, profile: { display_name: 'Applicant', bio: 'Professional graphic designer', skills: ['Figma'], min_budget: 100, max_budget: 1000 }, portfolio: [{ id: 'example', file_url: '/example.png', description: 'Example' }] };

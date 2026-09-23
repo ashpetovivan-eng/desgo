@@ -28,11 +28,15 @@ from .security import current_user, admin, tokens, decode, hash_password, rate_l
 from jose import jwt
 from .file_policy import delivery_formats, TEXT_SOURCE
 from .telegram_auth import validate_init_data
+from .specializations import TOPIC_MAP
+from .notifications import enqueue, new_order, order_event, worker, notify_admins
+from .notification_api import router as notification_router
 
 UPLOADS = Path(os.getenv('UPLOAD_DIR', str(ROOT / 'uploads')))
 UPLOADS.mkdir(parents=True, exist_ok=True)
 CATEGORIES = [('YouTube-превью', 'youtube'), ('Логотип', 'logo'), ('Оформление соцсетей', 'social'), ('Баннер', 'banner'), ('Миниатюра', 'thumbnail'), ('3D', '3d'), ('Моушн-дизайн', 'motion'), ('Другое', 'other')]
 CATEGORIES += [('Монтаж видео', 'video-editing'), ('Программирование', 'coding')]
+CATEGORIES += [('Веб-дизайн', 'web-design')]
 MULTIPLIERS = {'base': Decimal('1'), 'standard': Decimal('1.2'), 'premium': Decimal('1.5')}
 validate_cloud_config()
 file_storage = configured_storage()
@@ -103,10 +107,20 @@ async def lifespan(app):
             if not await db.scalar(select(Category).where(Category.slug == slug)):
                 db.add(Category(name=name, slug=slug))
         await db.commit()
-    yield
-    await engine.dispose()
+    task = asyncio.create_task(worker()) if os.getenv('TELEGRAM_BOT_TOKEN') and os.getenv('NOTIFICATIONS_ENABLED', '1') != '0' else None
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        await engine.dispose()
 
 app = FastAPI(title='DesGo API', lifespan=lifespan, redirect_slashes=False)
+app.include_router(notification_router)
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_credentials=True, allow_methods=['*'], allow_headers=['*'])
 
 @app.get('/api/health')
@@ -249,6 +263,7 @@ async def submit_account(user=Depends(current_user), db=Depends(session)):
     require(review.status not in ('pending', 'approved'), 'Заявка уже отправлена или одобрена')
     review.status, review.reason, review.submitted_at = 'pending', '', now()
     review.reviewed_at = review.reviewed_by = None
+    await notify_admins(db, f'Новый аккаунт на модерации: {user.username}')
     await db.commit()
     return dump(review)
 
@@ -296,7 +311,11 @@ async def designers(db=Depends(session)):
     rows = (await db.execute(select(User, DesignerProfile).join(DesignerProfile, User.id == DesignerProfile.user_id)
                             .join(AccountModeration, AccountModeration.user_id == User.id)
                             .where(DesignerProfile.is_verified == True, User.is_banned == False, AccountModeration.status == 'approved'))).all()
-    return [{**public_user(u), 'profile': dump(p)} for u, p in rows]
+    return [{**public_user(u), 'profile': dump(p), 'specializations': await public_topics(db, u.id)} for u, p in rows]
+
+async def public_topics(db, uid):
+    settings = await db.get(NotificationSettings, uid)
+    return [TOPIC_MAP[topic]['name'] for topic in settings.topics if topic in TOPIC_MAP] if settings else []
 
 @app.get('/api/designers/{uid}')
 async def designer(uid: str, db=Depends(session)):
@@ -304,7 +323,7 @@ async def designer(uid: str, db=Depends(session)):
     profile = await get_or_404(db, DesignerProfile, uid)
     portfolio = (await db.scalars(select(PortfolioItem).where(PortfolioItem.designer_id == uid))).all()
     reviews = (await db.scalars(select(Review).where(Review.to_user_id == uid, Review.is_approved == True).order_by(Review.created_at.desc()))).all()
-    return {**public_user(user), 'profile': dump(profile), 'portfolio': [dump(p) for p in portfolio], 'reviews': [dump(r) for r in reviews]}
+    return {**public_user(user), 'profile': dump(profile), 'specializations': await public_topics(db, uid), 'portfolio': [dump(p) for p in portfolio], 'reviews': [dump(r) for r in reviews]}
 
 @app.post('/api/me/portfolio', status_code=201)
 async def add_portfolio(data: FilesInput, user=Depends(current_user), db=Depends(session)):
@@ -364,14 +383,18 @@ async def create_order(data: OrderCreate, user=Depends(current_user), db=Depends
     await require_approved(db, user)
     category = await get_or_404(db, Category, data.category_id)
     require(category.is_active, 'Категория недоступна')
+    require(not data.specialization or (data.specialization in TOPIC_MAP and category.slug in TOPIC_MAP[data.specialization]['categories']), 'Специализация не соответствует категории')
     multiplier = MULTIPLIERS[data.revision_package]
     price = (data.budget * multiplier).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
     require(user.balance >= price, 'Недостаточно средств. Пополнение доступно через администратора.')
-    order = Order(**data.model_dump(), revision_multiplier=multiplier, final_price=price, customer_id=user.id)
+    fields = data.model_dump(exclude={'specialization'})
+    fields['brief_data']['specialization'] = data.specialization
+    order = Order(**fields, revision_multiplier=multiplier, final_price=price, customer_id=user.id)
     db.add(order)
     await db.flush()
     user.balance -= price
     ledger(db, user.id, -price, 'escrow', f'Резерв по заказу «{order.title}»', order.id)
+    await new_order(db, order, category)
     await db.commit()
     return dump(order)
 
@@ -405,6 +428,7 @@ async def respond(oid: str, data: TextInput, user=Depends(current_user), db=Depe
     require(not await db.scalar(select(OrderResponse.id).where(OrderResponse.order_id == oid, OrderResponse.designer_id == user.id)), 'Вы уже откликнулись', 409)
     response = OrderResponse(order_id=oid, designer_id=user.id, message=data.text)
     db.add(response)
+    await enqueue(db, order.customer_id, f'Новый отклик от {user.username}\nЗаказ: {order.title}', f'/orders/{oid}')
     await db.commit()
     return dump(response)
 
@@ -425,6 +449,7 @@ async def assign(oid: str, rid: str, user=Depends(current_user), db=Depends(sess
     order.assigned_designer_id = response.designer_id
     order.status = 'in_progress'
     order.assigned_at = now()
+    await order_event(db, order, 'Исполнитель выбран. Можно приступать к работе.')
     await db.commit()
     return dump(order)
 
@@ -444,6 +469,7 @@ async def submit(oid: str, data: FilesInput, user=Depends(current_user), db=Depe
         db.add(OrderFile(order_id=oid, file_url=url, file_type=upload.file_type, uploaded_by=user.id, description=data.description))
     order.status = 'submitted'
     order.first_submitted_at = order.first_submitted_at or now()
+    await order_event(db, order, 'Работа сдана. Проверьте результат.', exclude=user.id)
     await db.commit()
     return dump(order)
 
@@ -465,6 +491,7 @@ async def settle(db, order, refund=False):
         ledger(db, platform.id, commission, 'commission', 'Комиссия платформы 15%', order.id)
         order.status = 'completed'
     order.completed_at = now()
+    await order_event(db, order, 'Средства возвращены заказчику.' if refund else 'Работа принята. Оплата зачислена исполнителю с учётом комиссии 15%.')
 
 @app.post('/api/orders/{oid}/accept')
 async def accept(oid: str, user=Depends(current_user), db=Depends(session)):
@@ -492,6 +519,7 @@ async def revision(oid: str, data: TextInput, user=Depends(current_user), db=Dep
     order.revision_count += 1
     order.status = 'revision'
     db.add(Message(order_id=oid, sender_id=user.id, text=f'Правка №{order.revision_count}: {data.text}'))
+    await order_event(db, order, 'Заказчик запросил правку. Подробности в заказе.', exclude=user.id)
     await db.commit()
     return dump(order)
 
@@ -505,6 +533,8 @@ async def appeal(oid: str, data: TextInput, user=Depends(current_user), db=Depen
     item = Appeal(order_id=oid, user_id=user.id, reason=data.text)
     db.add(item)
     order.status = 'disputed'
+    await order_event(db, order, 'Открыта апелляция. Ожидайте решения администратора.')
+    await notify_admins(db, f'Новая апелляция по заказу: {order.title}', f'/orders/{oid}')
     await db.commit()
     return dump(item)
 
@@ -517,6 +547,7 @@ async def review(oid: str, data: ReviewInput, user=Depends(current_user), db=Dep
     require(not await db.scalar(select(Review.id).where(Review.order_id == oid)), 'Отзыв уже оставлен', 409)
     item = Review(order_id=oid, from_user_id=user.id, to_user_id=order.assigned_designer_id, rating=data.rating, text=data.text)
     db.add(item)
+    await notify_admins(db, f'Новый отзыв на модерации по заказу: {order.title}')
     await db.commit()
     return dump(item)
 
@@ -699,6 +730,7 @@ async def chat(socket: WebSocket, oid: str):
                 recent.append(time.monotonic())
                 data = ChatInput.model_validate(raw)
                 async with Session() as db:
+                    await acquire_write_lock(db)
                     user = await db.get(User, payload['sub'])
                     order = await db.get(Order, oid)
                     require(user and not user.is_banned and order and participant(order, user), 'Нет доступа', 403)
@@ -707,6 +739,9 @@ async def chat(socket: WebSocket, oid: str):
                         await owned_upload(db, url, user.id)
                     message = Message(order_id=oid, sender_id=user.id, **data.model_dump())
                     db.add(message)
+                    for uid in {order.customer_id, order.assigned_designer_id} - {None, user.id}:
+                        await enqueue(db, uid, f'Новое сообщение в заказе «{order.title}» от {user.username}',
+                                      f'/orders/{oid}', key=f'chat:{oid}:{int(time.time() // 60)}')
                     await db.commit()
                     event = jsonable_encoder({'type': 'message', 'message': await message_data(db, message)})
                 for peer in list(sockets[oid]):
@@ -762,6 +797,7 @@ async def moderate_account(uid: str, data: AccountDecision, user=Depends(admin),
     profile = await db.get(DesignerProfile, uid)
     if profile:
         profile.is_verified, profile.is_moderated = data.approved, True
+    await enqueue(db, uid, 'Ваш аккаунт одобрен. Можно начинать работу.' if data.approved else f'Аккаунт возвращён на доработку: {data.reason}')
     await db.commit()
     return dump(review)
 
@@ -790,6 +826,8 @@ async def moderate_review(rid: str, data: Decision, user=Depends(admin), db=Depe
     designer_user = await db.get(User, item.to_user_id)
     designer_user.rating = round(rating or 0, 2)
     designer_user.reviews_count = count
+    if data.approved:
+        await enqueue(db, item.to_user_id, f'Опубликован новый отзыв: {item.rating} из 5', f'/designers/{item.to_user_id}')
     await db.commit()
     return dump(item)
 
@@ -808,6 +846,7 @@ async def resolve(aid: str, data: Resolution, user=Depends(admin), db=Depends(se
     appeal.resolution = data.resolution
     appeal.resolved_by = user.id
     appeal.resolved_at = now()
+    await order_event(db, order, f'Решение по апелляции: {data.resolution}')
     await db.commit()
     return dump(appeal)
 
@@ -818,6 +857,7 @@ async def edit_balance(data: BalanceEdit, user=Depends(admin), db=Depends(sessio
     require(data.amount != 0 and target.balance + data.amount >= 0, 'Баланс не может быть отрицательным, сумма — нулевой')
     target.balance += data.amount
     ledger(db, target.id, data.amount, 'adjustment', data.description)
+    await enqueue(db, target.id, f'Изменение баланса: {data.amount:+} ₽\nОснование: {data.description}')
     await db.commit()
     return dump(target)
 

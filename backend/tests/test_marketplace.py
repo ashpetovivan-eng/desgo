@@ -13,6 +13,7 @@ TEST_ROOT = Path(tempfile.mkdtemp(prefix='desgo-tests-'))
 os.environ['DATABASE_URL'] = os.getenv('TEST_DATABASE_URL') or f'sqlite+aiosqlite:///{TEST_ROOT / "test.db"}'
 os.environ['UPLOAD_DIR'] = str(TEST_ROOT / 'uploads')
 os.environ['JWT_SECRET'] = 'test-only-secret-never-use-in-production-123456789'
+os.environ['NOTIFICATIONS_ENABLED'] = '0'
 from fastapi.testclient import TestClient
 from backend.main import app
 from backend.db import Session
@@ -448,3 +449,119 @@ def test_cloud_upload_survives_local_cleanup_and_keeps_permissions(client, monke
         ('files', ('first.txt', b'Valid file', 'text/plain')),
         ('files', ('broken.png', b'Not an image', 'image/png'))])
     assert failed.status_code == 400 and set(objects) == before
+
+def test_notification_matching_consent_and_broadcasts(client, monkeypatch):
+    from sqlalchemy import select
+    from backend.models import Notification
+    c = client
+    token = '123:NOTIFICATION_TEST'
+    monkeypatch.setenv('TELEGRAM_BOT_TOKEN', token)
+    administrator = admin(c)
+    people = []
+    for uid, topic, campaigns in [(81000001, 'python', True), (81000002, 'frontend', False)]:
+        account = c.post('/api/auth/telegram', json={'init_data': telegram_data(token, uid)}).json()
+        headers = {'Authorization': 'Bearer ' + account['access_token']}
+        approve_account(c, headers, account['user']['id'], administrator, designer=True)
+        pref = {'topics': [topic], 'enabled': True, 'new_orders': True, 'events': True, 'campaigns': campaigns}
+        ok(c, '/me/notifications', headers, pref, 'put')
+        people.append((headers, account, pref))
+    buyer, account = auth(c, 'notificationbuyer@example.com')
+    approve_account(c, buyer, account['user']['id'], administrator)
+    assert c.put('/api/me/notifications', headers=buyer, json={'enabled': True}).status_code == 400
+    ok(c, '/admin/balance', administrator, {'user_id': account['user']['id'], 'amount': 1000, 'description': 'Test budget'})
+    category = next(x for x in c.get('/api/categories').json() if x['slug'] == 'coding')
+    order = ok(c, '/orders', buyer, {'title': 'Python service', 'description': 'Build a Python service', 'category_id': category['id'], 'specialization': 'python', 'budget': 100, 'deadline_hours': 24, 'revision_package': 'base'})
+    async def matching():
+        async with Session() as db:
+            return [(n.user_id, n.kind) for n in (await db.scalars(select(Notification).where(Notification.path == f'/orders/{order["id"]}'))).all()]
+    assert asyncio.run(matching()) == [(people[0][1]['user']['id'], 'order')]
+    assert c.put('/api/me/notifications', headers=people[0][0], json={'topics': ['unknown']}).status_code == 422
+    assert c.post('/api/admin/broadcasts', headers=buyer, json={'text': 'Unauthorized'}).status_code == 403
+    draft = ok(c, '/admin/broadcasts', administrator, {'text': 'Platform news', 'audience': 'designer', 'topic': 'python'})
+    assert draft['recipients'] == 1 and draft['status'] == 'draft'
+    ok(c, f'/admin/broadcasts/{draft["id"]}/send', administrator)
+    ok(c, f'/admin/broadcasts/{draft["id"]}/send', administrator)
+    rows = ok(c, '/admin/broadcasts', administrator, method='get')
+    row = next(r for r in rows if r['id'] == draft['id'])
+    assert row['counts'] == {'pending': 1}
+    ok(c, f'/admin/broadcasts/{draft["id"]}/cancel', administrator)
+    row = next(r for r in ok(c, '/admin/broadcasts', administrator, method='get') if r['id'] == draft['id'])
+    assert row['counts'] == {'skipped': 1}
+    # Important event is queued in the same committed transaction as the balance change.
+    uid = people[0][1]['user']['id']
+    ok(c, '/admin/balance', administrator, {'user_id': uid, 'amount': 12, 'description': 'Notification balance test'})
+    async def event_exists():
+        async with Session() as db:
+            return bool(await db.scalar(select(Notification.id).where(Notification.user_id == uid, Notification.kind == 'event')))
+    assert asyncio.run(event_exists())
+    ok(c, '/me/notifications', people[0][0], {**people[0][2], 'enabled': False}, 'put')
+    assert c.post('/api/me/notifications/test', headers=people[0][0]).status_code == 400
+
+@pytest.mark.parametrize('code', [200, 429, 403, 500, 400])
+def test_notification_worker_delivery_and_errors(client, monkeypatch, code):
+    import httpx
+    from sqlalchemy import select, update
+    from backend.models import Notification, NotificationSettings
+    from backend.notifications import deliver_one, enqueue
+    token = '123:WORKER_TEST'
+    monkeypatch.setenv('TELEGRAM_BOT_TOKEN', token)
+    account = client.post('/api/auth/telegram', json={'init_data': telegram_data(token, 82000000 + code)}).json()
+    uid = account['user']['id']
+    headers = {'Authorization': 'Bearer ' + account['access_token']}
+    ok(client, '/me/notifications', headers, {'enabled': True, 'events': True}, 'put')
+    calls = []
+    def handler(request):
+        import json
+        calls.append(json.loads(request.content))
+        return httpx.Response(code, json={'ok': code == 200, 'error_code': code, 'parameters': {'retry_after': 7}})
+    async def run():
+        async with Session() as db:
+            await db.execute(update(Notification).where(Notification.status.in_(['pending', 'sending'])).values(status='skipped'))
+            await enqueue(db, uid, 'Delivery test', '/profile', key=f'worker:{code}')
+            await db.commit()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as transport:
+            result = await deliver_one(transport, token, 'https://desgo.example')
+        async with Session() as db:
+            item = await db.scalar(select(Notification).where(Notification.user_id == uid))
+            pref = await db.get(NotificationSettings, uid)
+            assert item.attempts == 1
+            assert item.status == ('sent' if code == 200 else 'pending' if code in (429, 500) else 'failed')
+            assert pref.blocked == (code == 403)
+            if code == 429:
+                assert result == 7 and item.available_at > now()
+    asyncio.run(run())
+    assert len(calls) == 1
+    assert calls[0]['chat_id'] == str(82000000 + code)
+    assert calls[0]['reply_markup']['inline_keyboard'][0][0]['web_app']['url'] == 'https://desgo.example/profile'
+
+def test_notification_unsubscribe_before_delivery_and_rollback(client, monkeypatch):
+    import httpx
+    from sqlalchemy import select, update
+    from backend.models import Notification, NotificationSettings
+    from backend.notifications import deliver_one, enqueue
+    token = '123:CONSENT_TEST'
+    monkeypatch.setenv('TELEGRAM_BOT_TOKEN', token)
+    account = client.post('/api/auth/telegram', json={'init_data': telegram_data(token, 83000001)}).json()
+    uid = account['user']['id']
+    headers = {'Authorization': 'Bearer ' + account['access_token']}
+    ok(client, '/me/notifications', headers, {'enabled': True}, 'put')
+    def unexpected_request(request):
+        raise AssertionError('Unsubscribed user must not receive a message')
+    async def run():
+        async with Session() as db:
+            await db.execute(update(Notification).where(Notification.status.in_(['pending', 'sending'])).values(status='skipped'))
+            await db.commit()
+            await enqueue(db, uid, 'Rolled back event', key='rollback')
+            await db.rollback()
+            assert not await db.scalar(select(Notification.id).where(Notification.event_key == f'{uid}:rollback'))
+            await enqueue(db, uid, 'Event queued before unsubscribe', key='consent')
+            await db.commit()
+            pref = await db.get(NotificationSettings, uid)
+            pref.enabled = False
+            await db.commit()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(unexpected_request)) as transport:
+            await deliver_one(transport, token, 'https://desgo.example')
+        async with Session() as db:
+            item = await db.scalar(select(Notification).where(Notification.event_key == f'{uid}:consent'))
+            assert item.status == 'skipped' and item.attempts == 0
+    asyncio.run(run())
