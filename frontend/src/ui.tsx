@@ -99,15 +99,18 @@ export function PageTitle({
 export function Empty({
   title = "Пока ничего нет",
   children,
+  action,
 }: {
   title?: string;
   children?: ReactNode;
+  action?: ReactNode;
 }) {
   return (
     <div className="empty">
       <FolderOpen size={42} strokeWidth={1.2} />
       <h3>{title}</h3>
       <p>{children}</p>
+      {action && <div className="empty-action">{action}</div>}
     </div>
   );
 }

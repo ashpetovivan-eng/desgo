@@ -183,6 +183,7 @@ export function OrdersPage({ mine = false }: { mine?: boolean }) {
         </div>
       ) : (
         <Empty
+          action={<Link className="button secondary" to={mine ? '/orders/new' : '/my-orders'}>{mine ? 'Создать первый заказ' : 'Мои заказы'}</Link>}
           title={
             mine ? "Ваш первый проект впереди" : "Пока нет подходящих заказов"
           }
@@ -190,7 +191,6 @@ export function OrdersPage({ mine = false }: { mine?: boolean }) {
           {mine
             ? "Создайте заказ или откликнитесь на задачу в ленте."
             : "Попробуйте изменить фильтры или опубликуйте свою задачу."}
-          <Link className="button secondary mt-4" to={mine ? '/orders/new' : '/my-orders'}>{mine ? 'Создать первый заказ' : 'Мои заказы'}</Link>
         </Empty>
       )}
     </>

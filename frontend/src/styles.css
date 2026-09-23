@@ -1134,6 +1134,7 @@ code {
 /* Clear progress and next actions, using the original DesGo palette. */
 .setup-progress { display: flex; justify-content: space-between; gap: 12px; color: #b8c8d8; }
 .setup-overview { gap: 14px; }
+.empty-action { display: flex; justify-content: center; width: 100%; margin-top: 20px; }
 .profile-progress { width: 100%; height: 6px; accent-color: #2481cc; border: 0; border-radius: 8px; overflow: hidden; }
 .profile-progress::-webkit-progress-bar { background: #1f2e3d; }
 .profile-progress::-webkit-progress-value { background: #2481cc; }
