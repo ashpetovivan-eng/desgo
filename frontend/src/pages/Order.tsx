@@ -118,11 +118,13 @@ export function OrderPage() {
     reviews: "Оставить отзыв",
     submit: "Сдать работу",
     accept: "Принять работу",
+    'admin-accept': 'Принять работу за заказчика',
   };
   return (
     <>
       <PageTitle title="Заказ" back action={<Badge status={order.status} />} />
       <Alert text={!modal ? error : ""} />
+      {user.role === 'superadmin' && <section className="card stack mb-5"><h2>Действия администратора</h2><p className="muted">Проверьте результат по ТЗ и переписку. Приёмка завершит заказ и перечислит оплату исполнителю.</p>{order.status === 'submitted' && <><p className="hint">Работа на проверке с {date(order.updated_at)}. Причину вмешательства увидят обе стороны в чате.</p><button className="button primary" onClick={() => setModal('admin-accept')}>Принять за заказчика</button></>}{order.status === 'disputed' && <Link className="button secondary" to="/admin">Рассмотреть апелляцию в управлении</Link>}</section>}
       <div className="next-action card mb-5"><strong>Что дальше</strong><p>{order.status === 'open' ? owner ? 'Дождитесь откликов и выберите исполнителя ниже.' : 'Изучите задачу и отправьте отклик с примерами работ.' : order.status === 'in_progress' || order.status === 'revision' ? assigned ? 'Обсудите детали в чате. Когда работа будет готова, нажмите «Сдать работу».' : 'Исполнитель работает над задачей. Детали можно уточнить в чате.' : order.status === 'submitted' ? owner ? 'Откройте файлы работы. Затем примите результат или запросите правку.' : 'Работа отправлена. Ожидайте решения заказчика.' : order.status === 'disputed' ? 'Спор рассматривает администратор. Пояснения и файлы можно добавить в чат.' : order.status === 'completed' ? 'Заказ завершён. Файлы и переписка доступны ниже.' : 'Деньги возвращены заказчику. История заказа сохранена.'}</p></div>
       <div className="detail-grid">
         <div>
@@ -360,6 +362,7 @@ export function OrderPage() {
       {modal && (
         <Modal title={titles[modal]} onClose={close}>
           <form onSubmit={submitModal} className="stack">
+            {modal === 'admin-accept' && <p className="muted">Исполнителю будет перечислено {rub(Number(order.final_price) * 0.85)}. Комиссия — 15%, реферальный бонус рассчитывается по обычным правилам. Подтвердите соответствие работы ТЗ и укажите, почему требуется ваше вмешательство.</p>}
             {modal === "accept" ? (
               <p className="muted">
                 Подтвердите, что результат вас устраивает. После приёмки{" "}
@@ -405,11 +408,12 @@ export function OrderPage() {
                   </label>
                 )}
                 <label>
-                  {modal === "submit" ? "Комментарий к работе" : "Сообщение"}
+                  {modal === 'admin-accept' ? 'Причина приёмки администратором' : modal === "submit" ? "Комментарий к работе" : "Сообщение"}
                   <textarea
                     rows={4}
                     maxLength={modal === "submit" ? 2000 : 5000}
                     required={modal !== "submit"}
+                    minLength={modal === 'admin-accept' ? 10 : undefined}
                     value={text}
                     onChange={(e) => setText(e.target.value)}
                     placeholder={
@@ -427,7 +431,7 @@ export function OrderPage() {
             <button className="button primary" disabled={busy}>
               {busy
                 ? "Отправка…"
-                : modal === "accept"
+                : modal === "accept" || modal === 'admin-accept'
                   ? "Подтвердить приёмку"
                   : "Отправить"}
             </button>

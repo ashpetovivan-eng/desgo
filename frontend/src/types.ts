@@ -71,6 +71,7 @@ export interface Appeal {
   resolution: string;
 }
 export interface Order {
+  updated_at: string;
   allowed_extensions: string[];
   id: string;
   title: string;

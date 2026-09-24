@@ -11,7 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 import bcrypt
 from PIL import Image, UnidentifiedImageError
-from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File, WebSocket, WebSocketDisconnect, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -364,9 +364,11 @@ async def categories(db=Depends(session)):
     return [{**dump(c), 'allowed_extensions': delivery_formats(c.slug)} for c in (await db.scalars(select(Category).where(Category.is_active == True))).all()]
 
 @app.get('/api/orders')
-async def orders(mine: bool = False, category_id: str = '', status: str = '', q: str = '', min_budget: float = 0, max_budget: float = 100000000, user=Depends(current_user), db=Depends(session)):
+async def orders(mine: bool = False, all_orders: bool = False, offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=200), category_id: str = '', status: str = '', q: str = '', min_budget: float = 0, max_budget: float = 100000000, user=Depends(current_user), db=Depends(session)):
     query = select(Order)
-    if mine:
+    if all_orders:
+        require(user.role == 'superadmin', 'Доступ только администратору', 403)
+    elif mine:
         responses = select(OrderResponse.order_id).where(OrderResponse.designer_id == user.id)
         query = query.where(or_(Order.customer_id == user.id, Order.assigned_designer_id == user.id, Order.id.in_(responses)))
     else:
@@ -377,7 +379,7 @@ async def orders(mine: bool = False, category_id: str = '', status: str = '', q:
         query = query.where(Order.status == status)
     if q:
         query = query.where(Order.title.icontains(q, autoescape=True))
-    query = query.where(Order.budget >= min_budget, Order.budget <= max_budget).order_by(Order.created_at.desc()).limit(200)
+    query = query.where(Order.budget >= min_budget, Order.budget <= max_budget).order_by(Order.created_at.desc(), Order.id).offset(offset).limit(limit)
     result = []
     for order in (await db.scalars(query)).all():
         result.append({**dump(order), 'responses_count': await db.scalar(select(func.count()).select_from(OrderResponse).where(OrderResponse.order_id == order.id))})
@@ -508,6 +510,19 @@ async def accept(oid: str, user=Depends(current_user), db=Depends(session)):
     require(order.customer_id == user.id, 'Нет доступа', 403)
     require(order.status == 'submitted', 'Заказ не ожидает приёмки')
     await settle(db, order)
+    await db.commit()
+    return dump(order)
+
+@app.post('/api/orders/{oid}/admin-accept')
+async def admin_accept(oid: str, data: TextInput, user=Depends(admin), db=Depends(session)):
+    user = await locked_user(db, user)
+    order = await get_or_404(db, Order, oid)
+    require(order.status == 'submitted', 'Администратор может принять только сданную работу. Спор решается через арбитраж.')
+    require(len(data.text.strip()) >= 10, 'Укажите причину приёмки: не менее 10 символов')
+    require(await db.scalar(select(OrderFile.id).where(OrderFile.order_id == oid, OrderFile.uploaded_by == order.assigned_designer_id)), 'В заказе нет файлов работы')
+    await settle(db, order)
+    db.add(Message(order_id=oid, sender_id=user.id, text=f'Работа принята администратором. Причина: {data.text.strip()}', attachments=[]))
+    await order_event(db, order, f'Администратор принял работу. Причина: {data.text.strip()}')
     await db.commit()
     return dump(order)
 

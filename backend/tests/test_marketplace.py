@@ -722,3 +722,49 @@ def test_referral_no_bonus_for_ineligible_transactions(client, reason):
             assert inviter.balance == (Decimal('85') if reason == 'self_dealing' else 0)
             await db.rollback()
     asyncio.run(run())
+
+def test_admin_all_orders_and_manual_acceptance(client):
+    a, customer, cu, designer, du, order, _ = setup_deal(client, 'admin-accept', budget=1000)
+    oid = order['id']
+    path = f'/api/orders/{oid}/admin-accept'
+    reason = {'text':'Customer is absent; files match the agreed specification.'}
+    assert client.post(path, headers=customer, json=reason).status_code == 403
+    assert client.post(path, headers=designer, json=reason).status_code == 403
+    assert client.post(path, headers=a, json=reason).status_code == 400
+    assert client.get('/api/orders?all_orders=true', headers=customer).status_code == 403
+    assert oid not in {x['id'] for x in ok(client, '/orders', a, method='get')}
+    rows = ok(client, '/orders?all_orders=true&status=in_progress&q=Test%20design', a, method='get')
+    assert oid in {x['id'] for x in rows}
+    first = ok(client, '/orders?all_orders=true&limit=1', a, method='get')
+    second = ok(client, '/orders?all_orders=true&limit=1&offset=1', a, method='get')
+    assert len(first) == len(second) == 1 and first[0]['id'] != second[0]['id']
+    ok(client, f'/orders/{oid}/submit', designer, {'files':[upload(client, designer)]})
+    assert client.post(path, headers=a, json={'text':'short'}).status_code == 400
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        codes = list(pool.map(lambda _: client.post(path, headers=a, json=reason).status_code, range(2)))
+    assert sorted(codes) == [200,400]
+    assert ok(client, f'/orders/{oid}', a, method='get')['status'] == 'completed'
+    assert Decimal(str(ok(client, '/me', designer, method='get')['balance'])) == Decimal('850')
+    from sqlalchemy import select
+    from backend.models import Message, Transaction
+    async def audit():
+        async with Session() as db:
+            messages = (await db.scalars(select(Message).where(Message.order_id == oid))).all()
+            assert len(messages) == 1 and reason['text'] in messages[0].text
+            assert messages[0].sender_id != cu['user']['id']
+            payouts = (await db.scalars(select(Transaction).where(Transaction.related_order_id == oid, Transaction.type == 'payout'))).all()
+            assert len(payouts) == 1
+    asyncio.run(audit())
+
+@pytest.mark.parametrize('state', ['open','in_progress','revision','disputed','completed','refunded'])
+def test_admin_accept_rejects_other_states(client, state):
+    from backend.models import Order
+    a, customer, cu, designer, du, order, _ = setup_deal(client, 'admin-state-' + state)
+    async def change():
+        async with Session() as db:
+            row = await db.get(Order, order['id']); row.status = state
+            await db.commit()
+    asyncio.run(change())
+    response = client.post(f'/api/orders/{order["id"]}/admin-accept', headers=a, json={'text':'Administrator reviewed the specification'})
+    assert response.status_code == 400
+    assert Decimal(str(ok(client, '/me', designer, method='get')['balance'])) == 0

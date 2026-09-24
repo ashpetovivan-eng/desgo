@@ -26,7 +26,8 @@ import {
   statuses,
 } from "../ui";
 
-export function OrdersPage({ mine = false }: { mine?: boolean }) {
+export function OrdersPage({ mine = false, administrative = false }: { mine?: boolean; administrative?: boolean }) {
+  const [page, setPage] = useState(0);
   const [orders, setOrders] = useState<Order[]>([]),
     [categories, setCategories] = useState<Category[]>([]),
     [category, setCategory] = useState(""),
@@ -48,9 +49,12 @@ export function OrdersPage({ mine = false }: { mine?: boolean }) {
     const timer = setTimeout(() => {
       const params = new URLSearchParams({
         mine: String(mine),
+        all_orders: String(administrative),
+        offset: String(administrative ? page * 50 : 0),
+        limit: administrative ? '50' : '200',
         q,
         category_id: category,
-        status: mine ? status : "",
+        status: mine || administrative ? status : "",
         min_budget: min || "0",
         max_budget: max || "100000000",
       });
@@ -68,18 +72,19 @@ export function OrdersPage({ mine = false }: { mine?: boolean }) {
       live = false;
       clearTimeout(timer);
     };
-  }, [mine, q, category, status, min, max, retry]);
+  }, [mine, administrative, page, q, category, status, min, max, retry]);
+  useEffect(() => setPage(0), [q, category, status, min, max]);
   return (
     <>
       <PageTitle
-        title={mine ? "Мои заказы" : "Лента заказов"}
+        title={administrative ? 'Все заказы' : mine ? "Мои заказы" : "Лента заказов"}
         subtitle={
-          mine
+          administrative ? 'Откройте заказ, чтобы проверить файлы, переписку и ход работы.' : mine
             ? "Все ваши проекты в одном месте"
             : "Найдите задачу, в которой раскроется ваш талант"
         }
         action={
-          <Link
+          !administrative && <Link
             className="button primary compact"
             to="/orders/new"
             aria-label="Новый заказ"
@@ -112,7 +117,7 @@ export function OrdersPage({ mine = false }: { mine?: boolean }) {
               </option>
             ))}
           </select>
-          {mine && (
+          {(mine || administrative) && (
             <select
               aria-label="Статус"
               value={status}
@@ -146,6 +151,7 @@ export function OrdersPage({ mine = false }: { mine?: boolean }) {
       </section>
       {(q || category || status || min || max) && <button className="text-button mb-4" onClick={() => { setQ(''); setCategory(''); setStatus(''); setMin(''); setMax(''); }}>Сбросить фильтры</button>}
       <Alert text={error} />
+      {administrative && <div className="flex items-center gap-3 mb-4"><button className="button secondary compact" disabled={loading || page === 0} onClick={() => setPage(p => p - 1)}>Назад</button><span>Страница {page + 1}</span><button className="button secondary compact" disabled={loading || orders.length < 50} onClick={() => setPage(p => p + 1)}>Далее</button></div>}
       {error && (
         <button className="text-button" onClick={() => setRetry((x) => x + 1)}>
           Повторить загрузку
@@ -184,12 +190,12 @@ export function OrdersPage({ mine = false }: { mine?: boolean }) {
         </div>
       ) : (
         <Empty
-          action={<Link className="button secondary" to={mine ? '/orders/new' : '/my-orders'}>{mine ? 'Создать первый заказ' : 'Мои заказы'}</Link>}
+          action={!administrative && <Link className="button secondary" to={mine ? '/orders/new' : '/my-orders'}>{mine ? 'Создать первый заказ' : 'Мои заказы'}</Link>}
           title={
             mine ? "Ваш первый проект впереди" : "Пока нет подходящих заказов"
           }
         >
-          {mine
+          {administrative ? 'Попробуйте изменить фильтры или вернитесь на предыдущую страницу.' : mine
             ? "Создайте заказ или откликнитесь на задачу в ленте."
             : "Попробуйте изменить фильтры или опубликуйте свою задачу."}
         </Empty>
