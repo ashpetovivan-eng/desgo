@@ -76,9 +76,10 @@ def upload(c, headers, image=False):
 
 def approve_account(c, headers, uid, administrator, designer=False):
     avatar = upload(c, headers, image=True)
-    ok(c, '/me', headers, {'username': 'Test Account', 'first_name': 'Test', 'last_name': 'Account', 'avatar_url': avatar}, 'patch')
+    ok(c, '/me', headers, {'username': 'Test ' + uid, 'first_name': 'Test', 'last_name': 'Account', 'avatar_url': avatar}, 'patch')
     if designer:
         ok(c, '/me/designer', headers, {'display_name': 'Designer', 'bio': 'Experienced designer', 'skills': ['Figma']}, 'put')
+        ok(c, '/me/notifications', headers, {'topics':['web-design']}, 'put')
         ok(c, '/me/portfolio', headers, {'files': [avatar]})
     ok(c, '/me/moderation', headers)
     ok(c, f'/admin/accounts/{uid}', administrator, {'approved': True})
@@ -94,12 +95,13 @@ def test_mandatory_account_moderation(client, role):
     assert c.post('/api/orders', headers=headers, json={}).status_code == 403
     assert c.post('/api/me/moderation', headers=headers).status_code == 400
     avatar = upload(c, headers, image=True)
-    profile_data = {'username': 'Applicant', 'first_name': 'Test', 'last_name': 'Applicant', 'avatar_url': avatar}
+    profile_data = {'username': 'Applicant-' + role, 'first_name': 'Test', 'last_name': 'Applicant', 'avatar_url': avatar}
     ok(c, '/me', headers, profile_data, 'patch')
     if role == 'designer':
         ok(c, '/me/designer', headers, {'display_name': 'Designer'}, 'put')
         assert c.post('/api/me/moderation', headers=headers).status_code == 400
         ok(c, '/me/designer', headers, {'display_name': 'Designer', 'bio': 'Complete designer bio', 'skills': ['Figma']}, 'put')
+        ok(c, '/me/notifications', headers, {'topics':['web-design']}, 'put')
         assert c.post('/api/me/moderation', headers=headers).status_code == 400
         ok(c, '/me/portfolio', headers, {'files': [avatar]})
     ok(c, '/me/moderation', headers)
@@ -467,6 +469,8 @@ def test_notification_matching_consent_and_broadcasts(client, monkeypatch):
         approve_account(c, headers, account['user']['id'], administrator, designer=True)
         pref = {'topics': [topic], 'enabled': True, 'new_orders': True, 'events': True, 'campaigns': campaigns}
         ok(c, '/me/notifications', headers, pref, 'put')
+        ok(c, '/me/moderation', headers)
+        ok(c, f'/admin/accounts/{account["user"]["id"]}', administrator, {'approved': True})
         people.append((headers, account, pref))
     buyer, account = auth(c, 'notificationbuyer@example.com')
     approve_account(c, buyer, account['user']['id'], administrator)
@@ -478,6 +482,12 @@ def test_notification_matching_consent_and_broadcasts(client, monkeypatch):
         async with Session() as db:
             return [(n.user_id, n.kind) for n in (await db.scalars(select(Notification).where(Notification.path == f'/orders/{order["id"]}'))).all()]
     assert asyncio.run(matching()) == [(people[0][1]['user']['id'], 'order')]
+    # Without a narrower specialization, notify all approved subscribers of the category.
+    general = ok(c, '/orders', buyer, {'title':'General coding task','description':'A coding task without a narrower topic','category_id':category['id'],'budget':100,'deadline_hours':24,'revision_package':'base'})
+    async def category_recipients():
+        async with Session() as db:
+            return set((await db.scalars(select(Notification.user_id).where(Notification.path == f'/orders/{general["id"]}', Notification.kind == 'order'))).all())
+    assert asyncio.run(category_recipients()) == {person[1]['user']['id'] for person in people}
     assert c.put('/api/me/notifications', headers=people[0][0], json={'topics': ['unknown']}).status_code == 422
     assert c.post('/api/admin/broadcasts', headers=buyer, json={'text': 'Unauthorized'}).status_code == 403
     draft = ok(c, '/admin/broadcasts', administrator, {'text': 'Platform news', 'audience': 'designer', 'topic': 'python'})
@@ -768,3 +778,58 @@ def test_admin_accept_rejects_other_states(client, state):
     response = client.post(f'/api/orders/{order["id"]}/admin-accept', headers=a, json={'text':'Administrator reviewed the specification'})
     assert response.status_code == 400
     assert Decimal(str(ok(client, '/me', designer, method='get')['balance'])) == 0
+
+def test_unique_nicknames_register_edit_and_concurrent_claim(client):
+    first, account = auth(client, 'unique-nickname@example.com')
+    for index, name in enumerate(['UNIQUE-NICKNAME', '  unique-nickname  ', 'ｕｎｉｑｕｅ-ｎｉｃｋｎａｍｅ']):
+        response = client.post('/api/auth/register', json={'email':f'nick-collision-{index}@example.com','password':'password123','username':name})
+        assert response.status_code == 409
+    second, other = auth(client, 'nickname-other@example.com')
+    response = client.patch('/api/me', headers=second, json={'username':'UNIQUE-NICKNAME'})
+    assert response.status_code == 409
+    assert ok(client, '/me', second, method='get')['username'] == 'nickname-other'
+    def register(index):
+        return client.post('/api/auth/register', json={'email':f'race-nickname-{index}@example.com','password':'password123','username':'Only one nickname'}).status_code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(register, range(2))) == [201,409]
+
+def test_legacy_nicknames_migration_is_unique_and_idempotent(client):
+    from sqlalchemy import select
+    from backend.models import User, Nickname
+    from backend.nicknames import migrate, key
+    async def run():
+        async with Session() as db:
+            old = User(email='old-nick@example.com',username='Legacy Name',password_hash='unused',created_at=now()-timedelta(days=2))
+            newer = User(email='newer-nick@example.com',username=' legacy  NAME ',password_hash='unused')
+            db.add_all([old,newer]); await db.flush()
+            await migrate(db)
+            assert old.username == 'Legacy Name' and key(old.username) != key(newer.username)
+            renamed = newer.username
+            await migrate(db)
+            assert newer.username == renamed
+            rows = (await db.scalars(select(Nickname))).all()
+            assert len({row.normalized for row in rows}) == len(rows)
+            await db.rollback()
+    asyncio.run(run())
+
+def test_specializations_are_single_source_and_changes_require_moderation(client):
+    administrator = admin(client)
+    headers, account = auth(client, 'single-specializations@example.com')
+    uid = account['user']['id']
+    approve_account(client, headers, uid, administrator, designer=True)
+    before = ok(client, '/me/notifications', headers, method='get')
+    assert before['topics'] == ['web-design']
+    edited = ok(client, '/me/designer', headers, {'display_name':'Another display name','bio':'Professional developer','skills':['Arbitrary free text']}, 'put')
+    assert edited['display_name'] == ok(client, '/me', headers, method='get')['username']
+    from backend.specializations import TOPIC_MAP
+    assert edited['skills'] == [TOPIC_MAP['web-design']['name']]
+    ok(client, '/me/notifications', headers, {'topics':['python','frontend']}, 'put')
+    profile = client.get(f'/api/designers/{uid}').json()
+    assert profile['profile']['skills'] == profile['specializations'] == [TOPIC_MAP[t]['name'] for t in ['python','frontend']]
+    assert ok(client, '/me', headers, method='get')['moderation_status'] == 'draft'
+    ok(client, '/me/moderation', headers)
+    ok(client, f'/admin/accounts/{uid}', administrator, {'approved':True})
+    ok(client, '/me/notifications', headers, {'topics':['python','frontend'],'events':False}, 'put')
+    assert ok(client, '/me', headers, method='get')['moderation_status'] == 'approved'
+    ok(client, '/me/notifications', headers, {'topics':[]}, 'put')
+    assert client.post('/api/me/moderation', headers=headers).status_code == 400

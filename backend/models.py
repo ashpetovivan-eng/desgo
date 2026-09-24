@@ -160,6 +160,11 @@ class TelegramIdentity(Base):
     telegram_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), unique=True)
 
+class Nickname(Base):
+    __tablename__ = 'nicknames'
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), primary_key=True)
+    normalized: Mapped[str] = mapped_column(String(240), unique=True)
+
 class NotificationSettings(Base):
     __tablename__ = 'notification_settings'
     user_id: Mapped[str] = mapped_column(String(36), ForeignKey('users.id'), primary_key=True)

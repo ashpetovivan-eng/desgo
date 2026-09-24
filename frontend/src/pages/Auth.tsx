@@ -61,14 +61,14 @@ export function AuthPage() {
       <form onSubmit={submit} className="stack">
         {signup && (
           <label>
-            Ваше имя
+            Никнейм
             <input
               name="username"
               autoComplete="name"
               required
               minLength={2}
               maxLength={60}
-              placeholder="Как к вам обращаться?"
+              placeholder="Уникальное имя в DesGo"
             />
           </label>
         )}

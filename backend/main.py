@@ -32,6 +32,7 @@ from .specializations import TOPIC_MAP
 from .notifications import enqueue, new_order, order_event, worker, notify_admins
 from .notification_api import router as notification_router
 from .growth import router as growth_router, attach_referral, reward_referral, require_channel
+from .nicknames import claim as claim_nickname, migrate as migrate_nicknames
 
 UPLOADS = Path(os.getenv('UPLOAD_DIR', str(ROOT / 'uploads')))
 UPLOADS.mkdir(parents=True, exist_ok=True)
@@ -107,6 +108,11 @@ async def lifespan(app):
         for name, slug in CATEGORIES:
             if not await db.scalar(select(Category).where(Category.slug == slug)):
                 db.add(Category(name=name, slug=slug))
+        await db.flush()
+        await migrate_nicknames(db)
+        for profile in (await db.scalars(select(DesignerProfile))).all():
+            pref = await db.get(NotificationSettings, profile.user_id)
+            profile.skills = [TOPIC_MAP[t]['name'] for t in pref.topics if t in TOPIC_MAP] if pref else []
         await db.commit()
     task = asyncio.create_task(worker()) if os.getenv('TELEGRAM_BOT_TOKEN') and os.getenv('NOTIFICATIONS_ENABLED', '1') != '0' else None
     try:
@@ -132,6 +138,7 @@ async def health(db=Depends(session)):
 
 @app.post('/api/auth/register', status_code=201, dependencies=[Depends(rate_limit)])
 async def register(data: Register, db=Depends(session)):
+    await write_lock(db)
     user = User(email=str(data.email).lower(), username=data.username, role=data.role, password_hash=await asyncio.to_thread(hash_password, data.password))
     db.add(user)
     try:
@@ -139,8 +146,9 @@ async def register(data: Register, db=Depends(session)):
     except IntegrityError:
         await db.rollback()
         raise HTTPException(409, 'Этот email уже зарегистрирован')
+    await claim_nickname(db, user, data.username)
     if data.role == 'designer':
-        db.add(DesignerProfile(user_id=user.id, display_name=data.username))
+        db.add(DesignerProfile(user_id=user.id, display_name=user.username))
     await attach_referral(db, user, data.referral_code)
     result = await tokens(db, user)
     await db.commit()
@@ -171,6 +179,7 @@ async def telegram_login(data: TelegramLogin, db=Depends(session)):
                     password_hash=await asyncio.to_thread(hash_password, secrets.token_urlsafe(32)))
         db.add(user)
         await db.flush()
+        await claim_nickname(db, user, user.username, automatic=True)
         db.add(TelegramIdentity(telegram_id=str(telegram_user['id']), user_id=user.id))
         start_param = telegram_user.get('_start_param', '')
         if start_param.startswith('ref_'):
@@ -251,8 +260,9 @@ async def validate_account(db, user):
     await owned_upload(db, user.avatar_url, user.id, True)
     if user.role == 'designer':
         profile = await db.get(DesignerProfile, user.id)
-        require(profile and len(profile.display_name.strip()) >= 2 and len(profile.bio.strip()) >= 10 and bool(profile.skills),
-                'Заполните имя исполнителя, описание (от 10 символов) и навыки')
+        pref = await db.get(NotificationSettings, user.id)
+        require(profile and len(profile.bio.strip()) >= 10 and pref and bool(pref.topics),
+                'Заполните описание (от 10 символов) и выберите специализации из списка')
         require(profile.min_budget >= 100 and profile.max_budget >= profile.min_budget, 'Проверьте диапазон цен')
         require(await db.scalar(select(func.count()).select_from(PortfolioItem).where(PortfolioItem.designer_id == user.id)) > 0,
                 'Добавьте хотя бы одну работу в портфолио')
@@ -286,8 +296,10 @@ async def edit_me(data: ProfileEdit, user=Depends(current_user), db=Depends(sess
         await owned_upload(db, data.avatar_url, user.id, True)
     if any(getattr(user, key) != value for key, value in data.model_dump().items()):
         await reset_moderation(db, user)
+    await claim_nickname(db, user, data.username)
     for key, value in data.model_dump().items():
-        setattr(user, key, value)
+        if key != 'username':
+            setattr(user, key, value)
     await db.commit()
     return dump(user)
 
@@ -304,8 +316,11 @@ async def become_designer(data: DesignerEdit, user=Depends(current_user), db=Dep
     if not profile:
         profile = DesignerProfile(user_id=user.id)
         db.add(profile)
-    for key, value in data.model_dump().items():
+    for key, value in data.model_dump(exclude={'skills', 'display_name'}).items():
         setattr(profile, key, value)
+    profile.display_name = user.username
+    pref = await db.get(NotificationSettings, user.id)
+    profile.skills = [TOPIC_MAP[t]['name'] for t in pref.topics] if pref else []
     profile.is_moderated = False
     profile.is_verified = False
     user.role = 'designer'

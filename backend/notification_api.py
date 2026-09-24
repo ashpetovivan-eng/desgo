@@ -5,7 +5,7 @@ from sqlalchemy import select, func, update
 from .schemas import Schema
 from .db import session, acquire_write_lock
 from .security import current_user, admin
-from .models import NotificationSettings, TelegramIdentity, Notification, Broadcast
+from .models import NotificationSettings, TelegramIdentity, Notification, Broadcast, DesignerProfile, AccountModeration
 from .specializations import TOPICS, TOPIC_MAP
 from .notifications import enqueue, campaign_recipients
 
@@ -62,6 +62,15 @@ async def save_settings(data: SettingsInput, user=Depends(current_user), db=Depe
     if not pref:
         pref = NotificationSettings(user_id=uid)
         db.add(pref)
+    changed = set(pref.topics or []) != set(data.topics)
+    profile = await db.get(DesignerProfile, uid)
+    if profile and changed:
+        profile.skills = [TOPIC_MAP[t]['name'] for t in data.topics]
+        profile.is_verified = profile.is_moderated = False
+        review = await db.get(AccountModeration, uid)
+        if review:
+            review.status, review.reason = 'draft', ''
+            review.reviewed_at = review.reviewed_by = None
     for key, value in data.model_dump().items():
         setattr(pref, key, value)
     if data.enabled:

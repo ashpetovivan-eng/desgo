@@ -10,6 +10,9 @@ export async function submitAccount(request: APIRequestContext, session: any, de
   const avatar = (await upload.json())[0].file_url;
   expect((await request.patch(`${base}/me`, { headers, data: { username: session.user.username,
     first_name: 'Test', last_name: 'Account', avatar_url: avatar } })).ok()).toBeTruthy();
-  if (designer) expect((await request.post(`${base}/me/portfolio`, { headers, data: { files: [avatar] } })).ok()).toBeTruthy();
+  if (designer) {
+    expect((await request.post(`${base}/me/portfolio`, { headers, data: { files: [avatar] } })).ok()).toBeTruthy();
+    expect((await request.put(`${base}/me/notifications`, { headers, data: {topics:['web-design']} })).ok()).toBeTruthy();
+  }
   expect((await request.post(`${base}/me/moderation`, { headers })).ok()).toBeTruthy();
 }

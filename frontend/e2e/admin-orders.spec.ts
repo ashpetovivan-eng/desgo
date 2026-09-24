@@ -15,6 +15,7 @@ test('admin finds submitted orders and confirms acceptance with a reason', async
       json = [{...order,status:accepted?'completed':'submitted'}];
     }
     if (path === '/api/orders/admin-order') json = {...order,status:accepted?'completed':'submitted'};
+    if (path === '/api/orders/admin-order/messages') json = [{id:'message',order_id:'admin-order',sender_id:'admin',sender_name:'Admin',sender_role:'superadmin',text:'Проверяю работу',attachments:[],created_at:'2026-09-24T10:00:00'}];
     if (path === '/api/orders/admin-order/admin-accept') {
       expect(route.request().postDataJSON()).toEqual({text:'Заказчик не отвечает, результат соответствует ТЗ.'});
       accepted = true; json = {...order,status:'completed'};
@@ -25,6 +26,8 @@ test('admin finds submitted orders and confirms acceptance with a reason', async
   await page.getByRole('button',{name:'Все заказы',exact:true}).click();
   await page.getByLabel('Статус',{exact:true}).selectOption('submitted');
   await page.getByRole('link').filter({hasText:'Проверить готовый баннер'}).click();
+  await expect(page.locator('.admin-chat-badge')).toHaveText('Администратор');
+  await expect(page.locator('.admin-chat-badge')).toHaveCSS('background-color','rgb(86, 35, 46)');
   await page.getByRole('button',{name:'Принять за заказчика',exact:true}).click();
   expect(accepted).toBe(false);
   await page.getByLabel('Причина приёмки администратором').fill('Заказчик не отвечает, результат соответствует ТЗ.');

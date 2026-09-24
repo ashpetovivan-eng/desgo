@@ -78,12 +78,8 @@ export function ProfilePage() {
       await api("/me/designer", {
         method: "PUT",
         body: JSON.stringify({
-          display_name: f.get("display_name"),
+          display_name: user.username,
           bio: f.get("bio"),
-          skills: String(f.get("skills"))
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean),
           min_budget: Number(f.get("min_budget")),
           max_budget: Number(f.get("max_budget")),
         }),
@@ -98,7 +94,8 @@ export function ProfilePage() {
     { title: 'Имя и фамилия', hint: 'Как к вам обращаться', done: !!user.first_name?.trim() && !!user.last_name?.trim() && user.username.trim().length >= 2, target: 'personal-data' },
     { title: 'Аватар', hint: 'Фото или изображение профиля', done: !!user.avatar_url, target: 'profile-avatar' },
     ...(user.role === 'designer' ? [
-      { title: 'Услуги и навыки', hint: 'Описание, навыки и стоимость работы', done: !!designer && designer.profile.display_name.trim().length >= 2 && designer.profile.bio.trim().length >= 10 && designer.profile.skills.length > 0 && Number(designer.profile.min_budget) >= 100 && Number(designer.profile.max_budget) >= Number(designer.profile.min_budget), target: 'designer-data' },
+    { title: 'Описание и стоимость', hint: 'Расскажите об услугах и укажите бюджет', done: !!designer && designer.profile.bio.trim().length >= 10 && Number(designer.profile.min_budget) >= 100 && Number(designer.profile.max_budget) >= Number(designer.profile.min_budget), target: 'designer-data' },
+    { title: 'Специализации', hint: 'Выберите направления из списка', done: !!designer?.profile.skills.length, target: 'notifications' },
       { title: 'Портфолио', hint: 'Хотя бы одна ваша работа', done: !!designer?.portfolio.length, target: 'portfolio-data' },
     ] : []),
   ];
@@ -112,7 +109,7 @@ export function ProfilePage() {
     const personalForm = (
           <form className="stack" onSubmit={saveProfile} onChange={() => setBasicDirty(true)}>
             <label>
-              Имя в сервисе
+              Никнейм
               <input
                 name="username"
                 defaultValue={user.username}
@@ -342,28 +339,17 @@ export function ProfilePage() {
             className="card stack"
             onSubmit={saveDesigner}
             onChange={() => setDesignerDirty(true)}
-            key={JSON.stringify(designer.profile)}
+            key={JSON.stringify([designer.profile.bio, designer.profile.min_budget, designer.profile.max_budget])}
           >
             <div className="two-cols">
               <label>
-                Имя исполнителя
+                Никнейм исполнителя
                 <input
-                  name="display_name"
-                  defaultValue={designer.profile.display_name}
-                  required
-                  minLength={2}
-                  maxLength={60}
+                  value={user.username}
+                  readOnly
                 />
               </label>
-              <label>
-                Навыки через запятую
-                <input
-                  name="skills"
-                  required
-                  defaultValue={designer.profile.skills.join(", ")}
-                  placeholder="Figma, Photoshop, 3D"
-                />
-              </label>
+              <p className="hint">Никнейм меняется в личных данных. Направления работы выбираются в разделе «Специализации и уведомления» ниже.</p>
             </div>
             <label>
               О себе
@@ -463,7 +449,7 @@ export function ProfilePage() {
         </>
       )}
       {settingUp && <div className="setup-finish card stack"><h2>Последний шаг — проверка аккаунта</h2><p className="muted">{canSubmit ? 'Все обязательные разделы сохранены.' : 'Завершите шаги и сохраните изменения перед отправкой.'}</p><button className="button primary" disabled={busy || !canSubmit} onClick={() => task(async () => { await post('/me/moderation'); }, 'Заявка отправлена. Дождитесь одобрения.')}>Отправить на проверку</button><button className="text-button" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>К списку шагов ↑</button></div>}
-      <NotificationPreferences />
+      <NotificationPreferences onSaved={async () => { await load(); await syncUser(); }} />
       <ChannelGate><p className="hint">Подписка подтверждена. Новые заказы и отклики доступны после одобрения аккаунта.</p></ChannelGate>
       <ReferralPanel />
       {editing && (

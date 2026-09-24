@@ -23,7 +23,7 @@ for (const role of ['customer', 'designer']) {
     await expect(page).toHaveURL(/\/profile$/);
     await expect(page.getByRole('heading', { name: 'Оформите аккаунт' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Новый заказ' })).toHaveCount(0);
-    await expect(page.locator('progress')).toHaveAttribute('value', role === 'customer' ? '2' : '4');
+    await expect(page.locator('progress')).toHaveAttribute('value', role === 'customer' ? '2' : '5');
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: `test-results/profile-${role}-mobile.png`, fullPage: true });
     await page.setViewportSize({ width: 1440, height: 1000 });

@@ -5,7 +5,7 @@ import { Alert } from './ui';
 
 export interface Specialization { id: string; name: string; categories: string[] }
 interface Preferences { topics: string[]; enabled: boolean; new_orders: boolean; events: boolean; campaigns: boolean; linked: boolean; blocked: boolean }
-export function NotificationPreferences() {
+export function NotificationPreferences({ onSaved }: { onSaved?: () => Promise<void> }) {
   const user = useAuth(s => s.user)!;
   const [topics, setTopics] = useState<Specialization[]>([]);
   const [pref, setPref] = useState<Preferences | null>(null);
@@ -20,6 +20,7 @@ export function NotificationPreferences() {
     const body = { topics: next.topics, enabled: next.enabled, new_orders: next.new_orders, events: next.events, campaigns: next.campaigns };
     await api('/me/notifications', { method: 'PUT', body: JSON.stringify(body) });
     setPref(await api<Preferences>('/me/notifications'));
+    await onSaved?.();
   }
   async function task(fn: () => Promise<void>, message: string) {
     setBusy(true); setError(''); setMessage('');
@@ -38,7 +39,7 @@ export function NotificationPreferences() {
     <p className="muted">Бот может сообщать о событиях в заказах и новых задачах по вашим направлениям.</p>
     <Alert text={error} /><Alert text={message} success />
     {pref && <>
-      {user.role === 'designer' && <fieldset><legend>Ваши специализации</legend><p className="hint mb-3">Можно выбрать несколько. Новые заказы получают только одобренные исполнители с подходящей специализацией.</p><div className="chips">{topics.map(topic => <button type="button" className={`chip ${pref.topics.includes(topic.id) ? 'selected' : ''}`} aria-pressed={pref.topics.includes(topic.id)} key={topic.id} disabled={busy} onClick={() => setPref({ ...pref, topics: pref.topics.includes(topic.id) ? pref.topics.filter(id => id !== topic.id) : [...pref.topics, topic.id] })}>{topic.name}</button>)}</div></fieldset>}
+      {user.role === 'designer' && <fieldset><legend>Ваши специализации</legend><p className="hint mb-3">Единый список для профиля и уведомлений о заказах. Можно выбрать несколько направлений. После изменения списка отправьте профиль на повторную модерацию.</p><div className="chips">{topics.map(topic => <button type="button" className={`chip ${pref.topics.includes(topic.id) ? 'selected' : ''}`} aria-pressed={pref.topics.includes(topic.id)} key={topic.id} disabled={busy} onClick={() => setPref({ ...pref, topics: pref.topics.includes(topic.id) ? pref.topics.filter(id => id !== topic.id) : [...pref.topics, topic.id] })}>{topic.name}</button>)}</div></fieldset>}
       <p className="hint">{pref.enabled && !pref.blocked ? 'Сообщения бота подключены' : pref.blocked ? 'Бот заблокирован или не может написать. Разблокируйте его и подключите уведомления заново.' : 'Сообщения бота выключены'}</p>
       {!pref.linked && <p className="hint">Этот аккаунт не связан с Telegram. Настройка доставки доступна для аккаунта, созданного при входе через Mini App.</p>}
       <label className="notification-toggle"><input type="checkbox" checked={pref.events} onChange={e => setPref({ ...pref, events: e.target.checked })} />События заказов, сообщения, модерация и баланс</label>

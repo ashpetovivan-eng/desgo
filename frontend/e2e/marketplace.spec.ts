@@ -18,7 +18,7 @@ test("mobile onboarding matches design and registration works", async ({
   });
   await page.getByRole("button", { name: /Я заказчик/ }).click();
   await page.getByRole("button", { name: "Продолжить", exact: true }).click();
-  await page.getByLabel("Ваше имя").fill("Тестовый заказчик");
+  await page.getByLabel("Никнейм", { exact: true }).fill("Тестовый заказчик");
   await page
     .getByLabel("Email", { exact: true })
     .fill(`browser${Date.now()}@example.com`);

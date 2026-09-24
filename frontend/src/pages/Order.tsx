@@ -587,7 +587,7 @@ function Chat({ orderId, status }: { orderId: string; status: string }) {
               key={m.id}
               className={`message ${m.sender_id === user.id ? "own" : ""}`}
             >
-              <small>{m.sender_role === 'superadmin' ? '🛡 Администратор · ' : ''}{m.sender_name || (m.sender_id === user.id ? 'Вы' : 'Участник заказа')}</small>
+              <small>{m.sender_role === 'superadmin' && <span className="admin-chat-badge">Администратор</span>}{m.sender_name || (m.sender_id === user.id ? 'Вы' : 'Участник заказа')}</small>
               <p className="preserve">{m.text}</p>
               {m.attachments.map((url, i) => (
                 <FileLink key={url} url={url} label={`Вложение ${i + 1}`} />

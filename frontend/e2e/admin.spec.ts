@@ -43,7 +43,7 @@ test("admin moderates designer, updates balance and resolves appeal in UI", asyn
   const card = page
     .locator(".card")
     .filter({
-      has: page.getByRole("heading", { name: `Профиль ${stamp}`, exact: true }),
+      has: page.getByRole("heading", { name: 'admindesigner · Исполнитель', exact: true }),
     });
   await card.getByRole("button", { name: "Одобрить аккаунт", exact: true }).click();
   await page.locator('.card').filter({ has: page.getByRole('heading', { name: 'admincustomer · Заказчик', exact: true }) })
