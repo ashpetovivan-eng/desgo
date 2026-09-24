@@ -20,6 +20,7 @@ import type { Designer, Transaction } from "../types";
 import { Alert, Avatar, Empty, Modal, PageTitle, date, rub } from "../ui";
 
 export function ProfilePage() {
+  const [specializationTarget, setSpecializationTarget] = useState<HTMLDivElement | null>(null);
   const [basicDirty, setBasicDirty] = useState(false);
   const [designerDirty, setDesignerDirty] = useState(false);
   const [confirmation, setConfirmation] = useState<{ title: string; description: string; run: () => Promise<void> } | null>(null);
@@ -95,7 +96,7 @@ export function ProfilePage() {
     { title: 'Аватар', hint: 'Фото или изображение профиля', done: !!user.avatar_url, target: 'profile-avatar' },
     ...(user.role === 'designer' ? [
     { title: 'Описание и стоимость', hint: 'Расскажите об услугах и укажите бюджет', done: !!designer && designer.profile.bio.trim().length >= 10 && Number(designer.profile.min_budget) >= 100 && Number(designer.profile.max_budget) >= Number(designer.profile.min_budget), target: 'designer-data' },
-    { title: 'Специализации', hint: 'Выберите направления из списка', done: !!designer?.profile.skills.length, target: 'notifications' },
+    { title: 'Специализации', hint: 'Выберите направления из списка', done: !!designer?.profile.skills.length, target: 'specializations' },
       { title: 'Портфолио', hint: 'Хотя бы одна ваша работа', done: !!designer?.portfolio.length, target: 'portfolio-data' },
     ] : []),
   ];
@@ -326,6 +327,7 @@ export function ProfilePage() {
       {user.role === "designer" && designer && (
         <>
           <h2 className="section-title" id="designer-data">Услуги и навыки</h2>
+          <div id="specializations" ref={setSpecializationTarget} />
           <p
             className={designer.profile.is_verified ? 'alert success' : 'hint mb-4'}
           >
@@ -349,7 +351,7 @@ export function ProfilePage() {
                   readOnly
                 />
               </label>
-              <p className="hint">Никнейм меняется в личных данных. Направления работы выбираются в разделе «Специализации и уведомления» ниже.</p>
+              <p className="hint">Никнейм меняется в личных данных.</p>
             </div>
             <label>
               О себе
@@ -449,7 +451,7 @@ export function ProfilePage() {
         </>
       )}
       {settingUp && <div className="setup-finish card stack"><h2>Последний шаг — проверка аккаунта</h2><p className="muted">{canSubmit ? 'Все обязательные разделы сохранены.' : 'Завершите шаги и сохраните изменения перед отправкой.'}</p><button className="button primary" disabled={busy || !canSubmit} onClick={() => task(async () => { await post('/me/moderation'); }, 'Заявка отправлена. Дождитесь одобрения.')}>Отправить на проверку</button><button className="text-button" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>К списку шагов ↑</button></div>}
-      <NotificationPreferences onSaved={async () => { await load(); await syncUser(); }} />
+      <NotificationPreferences specializationTarget={specializationTarget} onSaved={async () => { await load(); await syncUser(); }} />
       <ChannelGate><p className="hint">Подписка подтверждена. Новые заказы и отклики доступны после одобрения аккаунта.</p></ChannelGate>
       <ReferralPanel />
       {editing && (

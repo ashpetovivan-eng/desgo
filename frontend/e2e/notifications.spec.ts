@@ -32,7 +32,9 @@ test('specializations, Telegram consent and notification preferences persist', a
   await page.goto('/profile');
   await expect(page.getByLabel('Навыки через запятую')).toHaveCount(0);
   await expect(page.getByLabel('Никнейм исполнителя')).toHaveValue('Executor');
-  await page.getByRole('button', { name: 'Python-разработка', exact: true }).click();
+  await page.locator('#specializations').getByRole('button', { name: 'Python-разработка', exact: true }).click();
+  await page.getByRole('button', { name: 'Сохранить специализации', exact: true }).click();
+  await expect(page.getByText('Специализации сохранены', { exact: true })).toBeVisible();
   await page.getByLabel('Новости и рассылки DesGo (по желанию)', { exact: true }).check();
   await page.getByRole('button', { name: 'Сохранить настройки уведомлений' }).click();
   await expect(page.getByText('Настройки сохранены', { exact: true })).toBeVisible();
